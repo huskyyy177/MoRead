@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=MoRead
+Name[zh_CN]=墨阅 MoRead
+GenericName=E-book Reader
+GenericName[zh_CN]=电子书阅读器
+Comment=Read and annotate local books and documents
+Comment[zh_CN]=阅读和批注本地图书和文档
+TryExec=MoRead
+Exec=MoRead %F
+Icon=moread
+Terminal=false
+StartupNotify=true
+Categories=Office;Viewer;Literature;
+MimeType=application/epub+zip;application/pdf;text/plain;text/markdown;text/html;application/xhtml+xml;application/x-fictionbook+xml;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/x-mobipocket-ebook;application/vnd.comicbook+zip;application/vnd.comicbook-rar;image/vnd.djvu;application/oxps;application/vnd.ms-xpsdocument;application/vnd.ms-htmlhelp;

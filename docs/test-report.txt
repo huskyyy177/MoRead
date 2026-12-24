@@ -1,0 +1,85 @@
+墨阅 MoRead 1.2.0 | 功能专项记录
+
+Windows 11 x64 · MSVC 2022 · Qt 6.8.3 · Release
+2026-12-24
+
+按阶段记录的独立用例共 48 项，均有通过记录。每项只计一次，未统计
+initTestCase、cleanupTestCase 或上一版结果。界面用例使用 Qt 离屏平台
+及软件场景图。以下列出源码文件和可检索的方法名，便于定位覆盖范围。
+
+阅读交互和工作区 | 8 项 | tests/test_desktop.cpp
+放大后拖选与平移、分屏和对照点、键盘标注、扩展、图块与手绘、无文字层区域选择
+  DesktopTests::bilingualPositionsAndScroll
+  DesktopTests::directSelectionAndPointerModes
+  DesktopTests::imageOnlyAtHighZoom
+  DesktopTests::keyboardTextAndAnnotation
+  DesktopTests::localCommandsAndTemplates
+  DesktopTests::pdfRangeFromPlainText
+  DesktopTests::tabSessionsAndSplitActivation
+  DesktopTests::tileCompositionAndInk
+
+PDF | 6 项 | tests/test_pdf.cpp
+旋转图块与图层、批注写回和移除、表单、第三方批注摘录、已有批注保护和异步渲染
+  PdfTests::atomicSaveEditAndRemove
+  PdfTests::directFieldAndEmbeddedExcerpt
+  PdfTests::formPanelAndCloseGuard
+  PdfTests::layersAndRotatedTile
+  PdfTests::orphanReviewAndQueuedRaster
+  PdfTests::portableReviewAndForm
+
+排版 | 9 项 | tests/test_typography.cpp
+原文映射、公式和代码、注音、双向竖排、固定版式、样式规则、流式文本和分页
+  TypographyTests::illustratedFixedPage
+  TypographyTests::leftOriginIllustrations
+  TypographyTests::nativeMathAndCode
+  TypographyTests::onDemandNavigationAndReflow
+  TypographyTests::positionedPageWithSearchableText
+  TypographyTests::rubyVerticalSelectionAndMathML
+  TypographyTests::scopedPublisherStyles
+  TypographyTests::sourceCaretAndObjectBoundaries
+  TypographyTests::streamingBoundaries
+
+图书与版式 | 14 项 | tests/test_formats.cpp
+漫画、Kindle 片段、DjVu 图像和文字、CHM、XPS、表格、DOCX、长章与双页交界、EPUB 样式和字体
+  FormatTests::djvuEmbeddedWords
+  FormatTests::djvuRaster
+  FormatTests::dualFlowBoundary
+  FormatTests::helpBookContents
+  FormatTests::huffAndReconstructedParts
+  FormatTests::interleavedCellsAndSelections
+  FormatTests::kfxSectionAndTextReference
+  FormatTests::longChapterPositions
+  FormatTests::mangaAndVerticalStrip
+  FormatTests::nestedEpubStylesAndTypeface
+  FormatTests::reconnectIllustrationsAndSharedKeys
+  FormatTests::sevenZipAndComicInfo
+  FormatTests::wordTableAndReview
+  FormatTests::xpsFixedCanvas
+
+离线词典、笔记和引用 | 4 项 | tests/test_study.cpp
+词典替换、StarDict 压缩数据及别名、引用导出、笔记定位与筛选
+  StudyTests::citationsAndFiltering
+  StudyTests::compressedLexiconAndAliases
+  StudyTests::notesAndJump
+  StudyTests::offlineLookupAndReplacement
+
+目录、同步、索引与检查更新 | 7 项 | tests/test_exchange.cpp
+OPDS 解析、相对路径、冲突合并、本机模拟请求、后台索引、正式版比较与下载链接
+  ExchangeTests::catalogsAndPaths
+  ExchangeTests::indexStagingAndLatestQuery
+  ExchangeTests::mergeNoteVersions
+  ExchangeTests::previewAndLocalPull
+  ExchangeTests::redirectedCatalogAndWriteConflict
+  ExchangeTests::releaseFallbackAndUnpublishedVersions
+  ExchangeTests::stableReleaseAndWindowsAttachment
+
+范围与边界
+
+这是开发过程中针对不同改动的分阶段记录，未在最终构建上重跑全部套件。
+修正过键盘提交被拦截、固定页 SVG 显示为空、双页交界拖选漏字等问题，
+相应失败项修复后通过。软件场景图结果不能证明各种显卡与驱动都兼容。
+
+文件样例只覆盖上述用例。未全面覆盖商用 KFX、纯 KF8 书籍、不同版本的
+RAR 漫画、复杂出版物或所有第三方 PDF 阅读器。同步使用本机模拟服务，
+未向真实服务器上传图书或个人记录。没有 Linux、macOS 的实机结果。
+未进行压力、长时间稳定性或大规模性能测试。本记录不提供覆盖率或速度结论。

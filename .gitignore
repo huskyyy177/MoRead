@@ -1,0 +1,27 @@
+# Local builds, downloaded SDKs, release packages and Qt-generated files
+/build*/
+/dist/
+/.icon-cache/
+/out/
+/cmake-build-*/
+/CMakeUserPresets.json
+*.user
+*.user.*
+.vs/
+.vscode/
+.idea/
+__pycache__/
+*.py[cod]
+
+# Libraries and local diagnostics must never be published with the app
+*.sqlite
+*.sqlite-*
+*.log
+*.dmp
+.env
+.env.*
+/books/
+/backups/
+/exports/
+/covers/
+/cache/

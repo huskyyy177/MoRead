@@ -1,0 +1,282 @@
+#include "ReaderWindowFixture.h"
+#include "core/FixedPage.h"
+#include "core/BookLoader.h"
+#include "core/TextUtils.h"
+#include "core/InlineTypesetter.h"
+#include "core/MarkdownConverter.h"
+#include "core/TextProjection.h"
+#include "core/VerticalLayout.h"
+#include <QBuffer>
+#include <QPainter>
+#include <QPdfDocument>
+#include <QTextDocument>
+#include <QTextImageFormat>
+
+class TypographyTests : public ReaderWindowFixture
+{
+    Q_OBJECT
+    QString pageText() { return reader->property("accessiblePageText").toString(); }
+    void add(const QString &name, const QString &content)
+    {
+        BookRecord book;
+        book.id = name;
+        book.format = QFileInfo(name).suffix();
+        book.title = name;
+        book.fileName = dir.filePath(name);
+        book.coverName = QStringLiteral("type.png");
+        book.formatLabel = book.format.toUpper();
+        book.linkMode = true;
+        QFile file(book.fileName);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(content.toUtf8()) > 0);
+        file.close();
+        QVERIFY(LibraryStore::saveRecords({book}));
+        library->refresh();
+    }
+private slots:
+    void initTestCase()
+    {
+        startWindow(false);
+        QImage cover(48, 64, QImage::Format_RGB32);
+        cover.fill(Qt::gray);
+        QVERIFY(cover.save(LibraryStore::coversDir() + QLatin1Char('/') + QStringLiteral("type.png")));
+    }
+    void cleanup() { checkWindow(); }
+    void cleanupTestCase() { stopWindow(); }
+
+    void sourceCaretAndObjectBoundaries()
+    {
+        TextProjection p;
+        const QString raw = QStringLiteral("甲A，乙\u202f图\ufffc末");
+        p.build(raw, {1, 2}, {{6, QStringLiteral("sqrt(x)")}});
+        QCOMPARE(p.selected(0, 10), QStringLiteral("甲A，乙\u202f图sqrt(x)末"));
+        QCOMPARE(p.toView(1), 2);
+        QCOMPARE(p.toSource(2), 1);
+        QCOMPARE(p.toView(9), 8);
+        QCOMPARE(p.toView(9, true), 9);
+        QCOMPARE(p.selected(8, 9), QStringLiteral("sqrt(x)"));
+    }
+
+    void scopedPublisherStyles()
+    {
+        const QString html = QStringLiteral(
+            "<html lang='zh-CN'><head><style>:root{--accent:rgb(17, 68, 119)}"
+            "section > p:first-child + p[data-kind~='example']:lang(zh){margin:7px 9px 11px;"
+            "color:var(--accent)!important;background:rgb(248, 230, 190)}"
+            "@media print {p{display:none}} @media only screen {p:nth-child(2n+1):not(.lead){display:none}}"
+            "p:nth-of-type(4){font-weight:700}</style></head>"
+            "<body><section><p class='lead'>Keep</p><p data-kind='good example' style='color:red'>Styled</p>"
+            "<p>Hidden</p><p>Bold</p></section></body></html>");
+        const auto book = convertXhtml(html, {});
+        QVERIFY2(book.ok && book.html.contains(QStringLiteral("Keep")) && !book.html.contains(QStringLiteral("Hidden")), qPrintable(book.html));
+        QVERIFY2(book.html.contains(QStringLiteral("color:#114477")), qPrintable(book.html));
+        QVERIFY(book.html.contains(QStringLiteral("background-color:#f8e6be")));
+        QVERIFY(book.html.contains(QStringLiteral("margin-bottom:11px")));
+        QVERIFY(book.html.contains(QStringLiteral("margin-left:9px")));
+        QVERIFY(book.html.contains(QStringLiteral("<b>Bold</b>")));
+        const auto custom = CssLite::safeStyleSheet(QStringLiteral("p {margin:1em 4px; background:url(https://example.invalid/a);color:rgb(1,2,3)}"));
+        QVERIFY(!custom.contains(QStringLiteral("url(")));
+        QVERIFY(custom.contains(QStringLiteral("color:#010203")));
+    }
+
+    void nativeMathAndCode()
+    {
+        const auto src = QStringLiteral("中文A，公式 $x^2+1$ 与价格 \\$30。\n\n$$\n\\frac{a}{\\sqrt{b}}\n$$\n\n"
+                                       "~~~cpp\nint x = 35; // $code$\n~~~\n");
+        auto parsed = convertMarkdown(src, {});
+        QVERIFY(!parsed.chapters.isEmpty());
+        const auto html = parsed.chapters.first().html;
+        QVERIFY2(html.contains(QStringLiteral("mread-inline:/tex/")), qPrintable(html));
+        QVERIFY(html.contains(QStringLiteral("mread-inline:/display/")));
+        QVERIFY(html.contains(QStringLiteral("color:#8642ac")));
+        add(QStringLiteral("formula.md"), src);
+        open(QStringLiteral("formula.md"));
+        const auto text = pageText();
+        QVERIFY2(text.contains(QStringLiteral("x^2+1")), qPrintable(text));
+        QVERIFY(text.contains(QStringLiteral("\\frac{a}{\\sqrt{b}}")));
+        QVERIFY(text.contains(QStringLiteral("$code$")));
+        reader->setSearchQuery(QStringLiteral("sqrt"));
+        QCOMPARE(reader->searchCount(), 1);
+        reader->goToSearchResult(0);
+        const auto anchor = reader->currentLocatorVariant();
+        QCOMPARE(anchor.value(QStringLiteral("textOffset")).toInt(), text.indexOf(QStringLiteral("\\frac")));
+        reader->setFontSize(24);
+        QCOMPARE(reader->currentLocatorVariant().value(QStringLiteral("textOffset")), anchor.value(QStringLiteral("textOffset")));
+        reader->setTheme(QStringLiteral("night"));
+        QImage image(QSize(900, 600), QImage::Format_RGB32);
+        image.fill(Qt::black);
+        QPainter p(&image);
+        reader->paintSpread(&p, QRectF(0, 0, 900, 600), 0);
+    }
+
+    void rubyVerticalSelectionAndMathML()
+    {
+        const auto src = QStringLiteral("<html><head><style>body{writing-mode:vertical-rl} .tag{color:#246234}</style></head>"
+            "<body><p class='tag'>小舟<ruby>山<rt>やま</rt></ruby>路见春风。风来一阵。</p>"
+            "<p><math><mfrac><mi>x</mi><mn>2</mn></mfrac></math>算式</p></body></html>");
+        const auto converted = convertXhtml(src, {});
+        QVERIFY(converted.vertical);
+        QVERIFY(converted.html.contains(QStringLiteral("color:#246234")));
+        add(QStringLiteral("vertical.html"), src);
+        open(QStringLiteral("vertical.html"));
+        QVERIFY2(pageText().contains(QStringLiteral("小舟山路")), qPrintable(pageText()));
+        QVERIFY(pageText().contains(QStringLiteral("(x)/(2)")));
+        QVERIFY(!pageText().contains(QStringLiteral("やま")));
+        reader->setViewSize(620, 560, 1);
+        reader->setWritingMode(QStringLiteral("vertical"));
+        QVERIFY(reader->beginSelection(552, 58));
+        reader->updateSelection(552, 198);
+        reader->finishSelection();
+        QVERIFY2(reader->selectedText().contains(QStringLiteral("舟山路")), qPrintable(reader->selectedText()));
+        const auto id = reader->addAnnotationFromSelection(QStringLiteral("highlight"), QStringLiteral("blue"), {});
+        QVERIFY(!id.isEmpty());
+        reader->setCustomCss(QStringLiteral("p {text-indent:0;}"));
+        reader->setWritingMode(QStringLiteral("horizontal"));
+        reader->goToAnnotation(id);
+        const auto a = reader->annotationsVariant().first().toMap();
+        QVERIFY(a.value(QStringLiteral("locator")).toMap().value(QStringLiteral("sourceLength")).toInt() > 0);
+    }
+
+    void leftOriginIllustrations()
+    {
+        const auto src = convertXhtml(QStringLiteral("<html><head><style>body{writing-mode:vertical-lr}</style></head>"
+                                                    "<body><p>日12月</p></body></html>"), {});
+        QVERIFY(src.vertical && src.verticalLtr);
+        QTextDocument doc;
+        QImage art(72, 90, QImage::Format_RGB32);
+        art.fill(Qt::red);
+        doc.addResource(QTextDocument::ImageResource, QUrl(QStringLiteral("mread:/red")), art);
+        QTextCursor cursor(&doc);
+        cursor.insertText(QStringLiteral("日12月"));
+        QTextImageFormat img;
+        img.setName(QStringLiteral("mread:/red"));
+        img.setWidth(art.width());
+        img.setHeight(art.height());
+        cursor.insertImage(img);
+        cursor.insertText(QStringLiteral("木"));
+        QTextBlockFormat next;
+        next.setPageBreakPolicy(QTextFormat::PageBreak_AlwaysBefore);
+        cursor.insertBlock(next);
+        cursor.insertText(QStringLiteral("末"));
+        QFont base;
+        base.setPixelSize(20);
+        VerticalLayout layout;
+        QVector<int> pages, blocks;
+        layout.layout(&doc, nullptr, QSize(300, 240), base, 1.5, pages, blocks, src.verticalLtr);
+        QCOMPARE(pages, QVector<int>({0, 7}));
+        QCOMPARE(blocks, QVector<int>({0, 1}));
+        QCOMPARE(layout.hitTest({15, 2}, 0), 0);
+        QCOMPARE(layout.hitTest({7, 33}, 0), 1);
+        QCOMPARE(layout.hitTest({15, 33}, 0), 2);
+        QCOMPARE(layout.hitTest({23, 33}, 0), 3);
+        QCOMPARE(layout.hitTest({96, 87}, 0), 4);
+        QCOMPARE(layout.hitTest({135, 2}, 0), 5);
+        QCOMPARE(layout.hitTest({15, 2}, 1), 7);
+        QImage view(300, 240, QImage::Format_RGB32);
+        view.fill(Qt::white);
+        QPainter painter(&view);
+        layout.draw(&painter, {}, 0);
+        painter.end();
+        QCOMPARE(view.pixelColor(75, 120), QColor(Qt::red));
+        QCOMPARE(view.pixelColor(225, 120), QColor(Qt::white));
+    }
+
+    void streamingBoundaries()
+    {
+        const auto src = QStringLiteral("甲乙😀Echo，世界。").repeated(37);
+        const auto path = dir.filePath(QStringLiteral("slices.txt"));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QVERIFY(f.write(src.toUtf8()) > 0);
+        f.close();
+        const auto book = openTextStream(path, 129);
+        QVERIFY(book.chapters.size() > 2);
+        QString restored;
+        for (int i = 0; i < book.chapters.size(); ++i) {
+            QVERIFY(book.chapters.at(i).html.isEmpty());
+            restored += htmlToPlainText(chapterHtml(book, i)).trimmed();
+        }
+        QCOMPARE(restored, src);
+    }
+
+    void onDemandNavigationAndReflow()
+    {
+        QString chapters;
+        for (int i = 1; i <= 18; ++i)
+            chapters += QStringLiteral("第%1章 片段\n\n独立章节%1 的一段文字。%2\n\n").arg(i)
+                            .arg(i == 16 ? QStringLiteral("晚霞") : QStringLiteral("书页"));
+        add(QStringLiteral("deferred.txt"), chapters);
+        open(QStringLiteral("deferred.txt"));
+        QVERIFY(reader->residentChapters() <= 6);
+        reader->goToChapter(15);
+        QCOMPARE(reader->currentChapter(), 15);
+        QVERIFY(pageText().contains(QStringLiteral("晚霞")));
+        const auto at = reader->currentLocatorVariant();
+        reader->setLineHeight(1.95);
+        QTRY_VERIFY_WITH_TIMEOUT(!reader->paginating(), 2500);
+        QCOMPARE(reader->currentChapter(), 15);
+        reader->setSearchQuery(QStringLiteral("独立章节3 的一段"));
+        QTRY_VERIFY_WITH_TIMEOUT(reader->searchCount() == 1, 2000);
+        reader->goToSearchResult(0);
+        QCOMPARE(reader->currentChapter(), 2);
+        QVERIFY(reader->goToLocator(at));
+        QCOMPARE(reader->currentChapter(), 15);
+        QVERIFY(reader->residentChapters() <= 7);
+        QCOMPARE(reader->totalPages(), 18);
+    }
+
+    void illustratedFixedPage()
+    {
+        const auto src = QStringLiteral(
+            "<html><head><meta name='viewport' content='width=480,height=300'/>"
+            "<style>#annotation{position:absolute;left:200px;top:80px;width:210px;color:#003377}</style>"
+            "</head><body><svg width='120' height='60' viewBox='0 0 120 60'>"
+            "<rect x='10' y='10' width='100' height='40' fill='#ee2200'/></svg>"
+            "<p>Example <span id='annotation'>Inset</span><math><mfrac><mi>a</mi><mi>b</mi></mfrac></math> "
+            "<ruby>文<rt>wen</rt></ruby></p></body></html>");
+        const auto sheet = layoutFixedPage(src, {});
+        int labels = 0, objects = 0;
+        for (const auto &node : sheet.items) {
+            labels += node.html.count(QStringLiteral("Inset"));
+            objects += node.html.count(QStringLiteral("mread-inline:/"));
+        }
+        QCOMPARE(labels, 1);
+        QCOMPARE(objects, 2);
+        BookData book;
+        book.fixedPages.append(sheet);
+        QBuffer buffer;
+        buffer.setData(printFixedPages(book));
+        QVERIFY(buffer.open(QIODevice::ReadOnly));
+        QPdfDocument doc;
+        doc.load(&buffer);
+        const auto image = doc.render(0, QSize(480, 300));
+        QVERIFY(!image.isNull());
+        const auto color = image.pixelColor(35, 25);
+        QVERIFY(color.red() > 200 && color.blue() < 30);
+        QCOMPARE(doc.getAllText(0).text().count(QStringLiteral("Inset")), 1);
+    }
+
+    void positionedPageWithSearchableText()
+    {
+        const auto source = QStringLiteral("<html><head><meta name='viewport' content='width=700,height=430'/>"
+            "<style>#box{position:absolute;left:40%;top:120px;width:50%;font-size:22px;color:#114477}</style></head>"
+            "<body><p id='box'>A fixed page</p></body></html>");
+        auto sheet = layoutFixedPage(source, {});
+        QCOMPARE(sheet.viewport, QSizeF(700, 430));
+        QCOMPARE(sheet.items.last().rect.topLeft(), QPointF(280, 120));
+        BookData book;
+        book.fixedPages.append(sheet);
+        QBuffer buffer;
+        buffer.setData(printFixedPages(book));
+        QVERIFY(buffer.open(QIODevice::ReadOnly));
+        QPdfDocument doc;
+        doc.load(&buffer);
+        QCOMPARE(doc.pageCount(), 1);
+        QCOMPARE(doc.pagePointSize(0), sheet.viewport);
+        auto layer = doc.getAllText(0);
+        QVERIFY2(layer.text().simplified().contains(QStringLiteral("fixed")), qPrintable(layer.text()));
+        QVERIFY(layer.boundingRectangle().left() >= 278);
+    }
+};
+QTEST_MAIN(TypographyTests)
+#include "test_typography.moc"

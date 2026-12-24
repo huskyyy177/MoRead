@@ -1,0 +1,332 @@
+#include "ReaderEngine.h"
+#include "PdfWorkspace.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QMutex>
+#include <QPointer>
+#include <QMutexLocker>
+#include <QPdfBookmarkModel>
+#include <QPdfDocument>
+#include <QPdfLinkModel>
+#include <QPdfSelection>
+#include <QSaveFile>
+#include <QTemporaryDir>
+#include <QUrl>
+#include <algorithm>
+
+namespace mread {
+struct ReaderEngine::PdfRenderState {
+    struct Request {
+        int page;
+        QSize size;
+        QRect clip;
+        int rotation;
+        bool dark;
+        bool prefetch;
+        QImage image;
+    };
+    // These queues belong to the GUI thread. Each worker receives a separate
+    // copy of a small batch, never a pointer to a live page or Qt PDF object.
+    QList<Request> pending, inFlight;
+    bool failed = false;
+    QString path, book;
+    QSet<QString> managed;
+    QVariantList layers;
+    qint64 modified = 0, bytes = 0;
+    std::atomic_bool stopped{false};
+    QMutex gate;
+    std::unique_ptr<PdfWorkspace> document;
+
+    bool prepare()
+    {
+        if (document) return document->sourceUnchanged();
+        const QFileInfo file(path);
+        if (file.size() != bytes || file.lastModified().toMSecsSinceEpoch() != modified) return false;
+        document = std::make_unique<PdfWorkspace>();
+        QString error;
+        if (!document->open(path, {}, book, &error, managed)) return false;
+        const auto initial = document->layers();
+        for (int i = 0; i < layers.size(); ++i) {
+            const auto key = QStringLiteral("enabled");
+            const bool enabled = layers.at(i).toMap().value(key).toBool();
+            if (initial.value(i).toMap().value(key).toBool() != enabled && !document->setLayer(i, enabled)) return false;
+        }
+        return true;
+    }
+};
+
+void ReaderEngine::beginPdfFrame() const
+{
+    if (m_renderState) m_renderState->pending.clear();
+}
+
+bool ReaderEngine::queuePdfRender(int page, QSize size, QRect tile, bool prefetch) const
+{
+    if (!m_library || m_cachePaused || !m_nativePdf || !m_pdf || !m_pdf->password().isEmpty()) return false;
+    if (!m_renderState) {
+        // Edited widgets must be rendered by the live document. Passwords and
+        // form data are never copied into worker job payloads.
+        if (!m_nativePdf->edits().isEmpty() || !m_nativePdf->sourceUnchanged()) return false;
+        auto state = std::make_shared<PdfRenderState>();
+        state->path = m_pdfPath;
+        state->book = m_bookId;
+        state->managed = LibraryStore::managedPdfIds(m_bookId);
+        state->layers = m_nativePdf->layers();
+        const QFileInfo file(m_pdfPath);
+        state->bytes = file.size();
+        state->modified = file.lastModified().toMSecsSinceEpoch();
+        m_renderState = std::move(state);
+    }
+    if (m_renderState->failed) return false;
+    auto &pending = m_renderState->pending;
+    const auto &active = m_renderState->inFlight;
+    const auto same = [&](const PdfRenderState::Request &r) {
+        return r.page == page && r.size == size && r.clip == tile && r.rotation == m_rotation && r.dark == m_pdfDark;
+    };
+    if (std::any_of(active.cbegin(), active.cend(), same) || std::any_of(pending.cbegin(), pending.cend(), same)) return true;
+    pending.append({page, size, tile, m_rotation, m_pdfDark, prefetch, {}});
+    return true;
+}
+
+void ReaderEngine::dispatchPdfRender() const
+{
+    const auto state = m_renderState;
+    if (!state || state->pending.isEmpty() || state->failed || !state->inFlight.isEmpty()) return;
+    const bool prefetch = state->pending.first().prefetch;
+    const auto priority = prefetch ? ReadingTasks::Prefetch : ReadingTasks::VisiblePage;
+    while (!state->pending.isEmpty() && state->pending.first().prefetch == prefetch && state->inFlight.size() < 4)
+        state->inFlight.append(state->pending.takeFirst());
+    QPointer<ReaderEngine> owner(const_cast<ReaderEngine *>(this));
+    auto *library = m_library;
+    library->tasks().submit(priority, [state, batch = state->inFlight, owner, library, prefetch]() mutable {
+        bool success = true;
+        {
+            QMutexLocker lock(&state->gate);
+            if (state->stopped) return;
+            success = state->prepare();
+            for (auto &request : batch) {
+                if (!success || state->stopped) break;
+                const auto clip = request.clip.isEmpty() ? QRect(QPoint(), request.size) : request.clip;
+                request.image = state->document->render(request.page, request.size, request.rotation, clip);
+                success = !request.image.isNull();
+                if (success && request.dark) request.image.invertPixels();
+            }
+        }
+        if (state->stopped) return;
+        QMetaObject::invokeMethod(library, [state, owner, success, batch = std::move(batch), prefetch] {
+            if (!owner || owner->m_renderState != state || state->stopped) return;
+            state->inFlight.clear();
+            state->failed = !success;
+            for (const auto &request : batch) {
+                if (request.image.isNull() || request.rotation != owner->m_rotation || request.dark != owner->m_pdfDark) continue;
+                const int appearance = request.rotation + (request.dark ? 1000 : 0);
+                if (owner->cachedPdfImage(request.page, request.size, request.clip, appearance).isNull())
+                    owner->cachePdfImage(request.page, request.size, request.clip, appearance, request.image);
+            }
+            if (!prefetch || !state->pending.isEmpty()) emit owner->presentationChanged();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void ReaderEngine::stopPdfRender(bool beforeSave)
+{
+    auto state = std::move(m_renderState);
+    if (!state) return;
+    state->stopped = true;
+    // On Windows a reader can keep a file locked. Close the background
+    // document before an atomic replacement, even if a callback is pending.
+    if (beforeSave || state->gate.tryLock()) {
+        if (beforeSave) state->gate.lock();
+        state->document.reset();
+        state->gate.unlock();
+    }
+}
+
+QVariantMap ReaderEngine::pdfInfo() const
+{
+    QVariantMap info = m_nativePdf ? m_nativePdf->properties() : QVariantMap();
+    info.insert(QStringLiteral("available"), bool(m_nativePdf));
+    info.insert(QStringLiteral("linked"), m_pdfLinked);
+    info.insert(QStringLiteral("error"), m_pdfOpenError);
+    if (m_nativePdf) {
+        const auto &name = QFileInfo(m_pdfPath).completeBaseName();
+        info.insert(QStringLiteral("suggestedCopy"), QUrl::fromLocalFile(
+            QDir(LibraryStore::exportDir()).filePath(name + QStringLiteral("-批注.pdf"))));
+    }
+    return info;
+}
+
+QVariantList ReaderEngine::embeddedNotes() const { return m_nativePdf ? m_nativePdf->annotations() : QVariantList(); }
+QVariantList ReaderEngine::pdfFields() const { return m_nativePdf ? m_nativePdf->fields() : QVariantList(); }
+QVariantList ReaderEngine::pdfLayers() const { return m_nativePdf ? m_nativePdf->layers() : QVariantList(); }
+QVariantList ReaderEngine::pdfObjects(int page) const { return m_nativePdf ? m_nativePdf->objects(page) : QVariantList(); }
+
+QString ReaderEngine::pdfMarkupText(const QVariantMap &item) const
+{
+    const int page = item.value(QStringLiteral("page"), -1).toInt();
+    if (!m_pdf || !m_nativePdf || page < 0 || page >= m_pdf->pageCount() ||
+        !m_nativePdf->properties().value(QStringLiteral("canCopy")).toBool()) return {};
+    const auto size = m_pdf->pagePointSize(page);
+    const auto regions = item.value(QStringLiteral("regions")).toList();
+    QStringList lines;
+    for (const auto &v : regions) {
+        const auto r = v.toRectF().intersected(QRectF(0, 0, 1, 1));
+        if (r.isEmpty()) continue;
+        const auto y = r.center().y() * size.height();
+        const auto selection = m_pdf->getSelection(page, QPointF(r.left() * size.width(), y),
+                                                   QPointF(r.right() * size.width(), y));
+        const auto text = selection.text().trimmed();
+        if (!text.isEmpty()) lines.append(text);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+bool ReaderEngine::setPdfLayer(int index, bool enabled)
+{
+    if (!m_nativePdf || !m_nativePdf->setLayer(index, enabled)) {
+        emit notice(QStringLiteral("图层状态无法更改"));
+        return false;
+    }
+    stopPdfRender(true);
+    m_pdfCropCache.clear();
+    m_pdfCache.clear();
+    m_pdfCacheBytes = 0;
+    m_thumbCache.clear();
+    emit pdfToolsChanged();
+    emit viewChanged();
+    emit presentationChanged();
+    return true;
+}
+
+bool ReaderEngine::setPdfField(int page, int number, const QString &value)
+{
+    QString message;
+    if (!m_nativePdf || !m_nativePdf->setField(page, number, value, &message)) {
+        emit notice(message.isEmpty() ? QStringLiteral("无法编辑此表单字段") : message);
+        return false;
+    }
+    stopPdfRender(true);
+    m_pdfCache.clear();
+    m_pdfCacheBytes = 0;
+    m_thumbCache.clear();
+    emit pdfToolsChanged();
+    emit presentationChanged();
+    return true;
+}
+
+void ReaderEngine::locatePdfItem(int page, const QRectF &rect)
+{
+    if (!m_nativePdf || page < 0 || page >= m_totalPages) return;
+    recordHistory();
+    goToPage(page);
+    if (!rect.isEmpty()) {
+        centerOnNormalized(page, rect.center());
+        m_fixedHighlightPage = page;
+        m_fixedHighlightRects = {rect};
+        emit presentationChanged();
+    }
+}
+
+QString ReaderEngine::savePdf(const QString &path, bool replaceCurrent)
+{
+    const auto fail = [this](const QString &message) {
+        emit notice(message);
+        return QString();
+    };
+    if (!m_nativePdf || !m_pdf || !m_library || m_pdfPasswordRequired)
+        return fail(QStringLiteral("当前文档无法写入 PDF"));
+    if (!replaceCurrent && path.isEmpty()) return {};
+    const auto info = m_nativePdf->properties();
+    if (info.value(QStringLiteral("scanned")).toInt() < m_totalPages)
+        return fail(QStringLiteral("正在读取内嵌批注，请稍后保存"));
+    if (replaceCurrent && info.value(QStringLiteral("signed")).toBool())
+        return fail(QStringLiteral("此 PDF 已签名，请另存副本，以保留已签名原件"));
+    const auto source = m_pdfPath;
+    const auto url = QUrl(path);
+    QString dest = replaceCurrent ? source : (url.isLocalFile() ? url.toLocalFile() : path);
+    if (!QDir::isAbsolutePath(dest)) return fail(QStringLiteral("请选择本机 PDF 路径"));
+    if (!dest.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) dest += QStringLiteral(".pdf");
+    const QFileInfo target(dest);
+    if (!replaceCurrent && (target == QFileInfo(source) ||
+        (target.exists() && target.canonicalFilePath() == QFileInfo(source).canonicalFilePath())))
+        return fail(QStringLiteral("副本不能覆盖当前文档，请使用“写回当前 PDF”"));
+    if (target.isSymLink() || (target.exists() && !target.isFile()))
+        return fail(QStringLiteral("请选择普通 PDF 文件"));
+    m_library->refreshIfChanged();
+    const auto book = m_library->getBook(m_bookId);
+    if (book.isEmpty() || QFileInfo(book.value(QStringLiteral("filePath")).toString()) != QFileInfo(source))
+        return fail(QStringLiteral("书库记录已变更，请重新打开图书"));
+    QTemporaryDir stage(target.dir().filePath(QStringLiteral(".moread-XXXXXX")));
+    if (!stage.isValid()) return fail(QStringLiteral("无法创建临时目录 · ") + stage.errorString());
+    const QString stagingPath = stage.filePath(QStringLiteral("review.pdf"));
+    QString error;
+    QList<AnnotationRecord> localNotes;
+    if (!LibraryStore::loadAnnotations(m_bookId, localNotes))
+        return fail(QStringLiteral("无法读取书库中的本地标注，已停止保存"));
+    if (!m_nativePdf->writeCopy(stagingPath, localNotes, &error))
+        return fail(QStringLiteral("未保存 · ") + error);
+    const auto password = m_pdf->password();
+    // Reject incomplete output before touching the destination.
+    {
+        QPdfDocument check;
+        if (!password.isEmpty()) check.setPassword(password);
+        if (check.load(stagingPath) != QPdfDocument::Error::None || check.pageCount() != m_totalPages)
+            return fail(QStringLiteral("新 PDF 无法完整打开，原文件已保留"));
+    }
+    QFile input(stagingPath);
+    QSaveFile output(dest);
+    output.setDirectWriteFallback(false);
+    if (!input.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly))
+        return fail(QStringLiteral("无法打开目标文件，请检查目录权限或改存副本"));
+    QByteArray buffer(1024 * 256, Qt::Uninitialized);
+    while (!input.atEnd()) {
+        auto n = input.read(buffer.data(), buffer.size());
+        if (n <= 0 || output.write(buffer.constData(), n) != n)
+            return fail(QStringLiteral("未能完整保存 PDF，请检查存储空间"));
+    }
+    input.close();
+    if (!m_nativePdf->sourceUnchanged())
+        return fail(QStringLiteral("原文件已变更，请重新打开后再保存"));
+    const auto edits = m_nativePdf->edits();
+    const auto layers = m_nativePdf->layers();
+    const bool pending = m_nativePdf->hasEdits();
+    if (replaceCurrent) {
+        stopPdfRender(true);
+        m_pdfScan.stop();
+        m_pdfLinks.reset();
+        m_pdfBookmarks.reset();
+        m_pdf.reset();
+        m_nativePdf.reset();
+    }
+    const bool saved = output.commit();
+    if (replaceCurrent) {
+        if (saved && !m_library->updatePdfFile(m_bookId, source))
+            emit notice(QStringLiteral("PDF 已写入，书库文件信息未刷新"));
+        if (!loadFixedPdf(source, password)) {
+            emit presentationChanged();
+            return fail(saved ? QStringLiteral("已保存，请重新打开 PDF") : QStringLiteral("未保存，请重新打开文档"));
+        }
+        if (m_nativePdf) {
+            for (int i = 0; i < layers.size(); ++i)
+                m_nativePdf->setLayer(i, layers.at(i).toMap().value(QStringLiteral("enabled")).toBool());
+            if (!saved) {
+                for (const auto &item : edits) {
+                    const auto e = item.toMap();
+                    m_nativePdf->setField(e.value(QStringLiteral("page")).toInt(),
+                                          e.value(QStringLiteral("number")).toInt(), e.value(QStringLiteral("value")).toString(), &error);
+                }
+                if (!pending) m_nativePdf->markExported();
+            }
+        }
+        reloadAnnotations();
+        emit presentationChanged();
+    } else if (saved) {
+        m_nativePdf->markExported();
+    }
+    emit pdfToolsChanged();
+    if (!saved) return fail(QStringLiteral("未能替换 PDF，原文件未变更 · ") + output.errorString());
+    emit m_library->fileCreated(replaceCurrent ? QStringLiteral("已写回 PDF") : QStringLiteral("已保存 PDF 副本"), dest);
+    return dest;
+}
+} // namespace mread

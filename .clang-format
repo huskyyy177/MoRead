@@ -1,0 +1,29 @@
+# MoRead / 墨阅 C++20 formatting rules (clang-format)
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: c++20
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 120
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterClass: true
+  AfterFunction: true
+  AfterControlStatement: false
+  AfterNamespace: false
+  AfterStruct: false
+  BeforeElse: false
+  SplitEmptyFunction: false
+AccessModifierOffset: -4
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLambdasOnASingleLine: All
+PointerAlignment: Right
+ReferenceAlignment: Right
+NamespaceIndentation: None
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
+FixNamespaceComments: true
+SpaceAfterTemplateKeyword: false
+SpacesBeforeTrailingComments: 1

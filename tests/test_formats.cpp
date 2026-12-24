@@ -1,0 +1,599 @@
+#include <QtTest>
+#include <QPainter>
+#include <QTemporaryDir>
+#include <QTextBlock>
+#include <QDirIterator>
+#include <QStandardPaths>
+#include <QtEndian>
+#include <QPdfDocument>
+#include <QScopeGuard>
+#if defined(MOREAD_HAS_ARCHIVE) && !defined(Q_MOC_RUN)
+#include <archive.h>
+#include <archive_entry.h>
+#endif
+#include "core/BookLoader.h"
+#include "core/LibraryModel.h"
+#include "core/ReaderEngine.h"
+#include "core/ReaderDocument_p.h"
+#include "core/TextUtils.h"
+
+namespace mread {
+class FormatTests : public QObject
+{
+    Q_OBJECT
+    QTemporaryDir library;
+    static bool container(const QString &path, const QMap<QByteArray, QByteArray> &files, bool zip)
+    {
+#ifdef MOREAD_HAS_ARCHIVE
+        auto *archive = archive_write_new();
+        if (!archive) return false;
+        const auto free = qScopeGuard([&] { archive_write_free(archive); });
+        if (zip) archive_write_set_format_zip(archive);
+        else archive_write_set_format_7zip(archive);
+        QByteArray data(256 * 1024, Qt::Uninitialized);
+        size_t used = 0;
+        if (archive_write_open_memory(archive, data.data(), data.size(), &used) != ARCHIVE_OK) return false;
+        for (auto it = files.cbegin(); it != files.cend(); ++it) {
+            auto *entry = archive_entry_new();
+            const auto freeEntry = qScopeGuard([&] { archive_entry_free(entry); });
+            archive_entry_set_pathname(entry, it.key().constData());
+            archive_entry_set_size(entry, it.value().size());
+            archive_entry_set_filetype(entry, AE_IFREG);
+            archive_entry_set_perm(entry, 0644);
+            if (archive_write_header(archive, entry) != ARCHIVE_OK
+                || archive_write_data(archive, it.value().constData(), it.value().size()) != it.value().size()) return false;
+        }
+        if (archive_write_close(archive) != ARCHIVE_OK) return false;
+        QFile out(path);
+        return out.open(QIODevice::WriteOnly) && out.write(data.constData(), used) == qint64(used);
+#else
+        Q_UNUSED(files);
+        Q_UNUSED(path);
+        Q_UNUSED(zip);
+        return false;
+#endif
+    }
+private slots:
+    void initTestCase()
+    {
+        QVERIFY(library.isValid());
+        qputenv("MOREAD_DATA_DIR", library.path().toUtf8());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, library.path());
+    }
+    void nestedEpubStylesAndTypeface()
+    {
+#ifndef MOREAD_HAS_ARCHIVE
+        QSKIP("No archive fixture writer");
+#endif
+        QByteArray font;
+        auto folders = QStandardPaths::standardLocations(QStandardPaths::FontsLocation);
+#ifdef Q_OS_WIN
+        folders.prepend(qEnvironmentVariable("SystemRoot") + QStringLiteral("/Fonts"));
+#endif
+        for (const auto &location : std::as_const(folders)) {
+            QDirIterator fonts(location, {QStringLiteral("*.ttf"), QStringLiteral("*.otf")}, QDir::Files, QDirIterator::Subdirectories);
+            while (fonts.hasNext()) {
+                QFile file(fonts.next());
+                if (file.size() < 20480 || file.size() > 200000 || !file.open(QIODevice::ReadOnly)) continue;
+                font = file.readAll();
+                break;
+            }
+            if (!font.isEmpty()) break;
+        }
+        if (font.isEmpty()) QSKIP("No small local font for the temporary EPUB");
+        BookRecord book;
+        book.id = book.title = QStringLiteral("Print");
+        book.fileName = library.filePath(QStringLiteral("print.epub"));
+        book.format = QStringLiteral("epub");
+        book.formatLabel = QStringLiteral("EPUB");
+        book.coverName = QStringLiteral("print.png");
+        book.linkMode = true;
+        const QMap<QByteArray, QByteArray> content{
+            {"mimetype", "application/epub+zip"},
+            {"META-INF/container.xml","<container><rootfiles><rootfile full-path='OPS/book.opf'/></rootfiles></container>"},
+            {"OPS/book.opf","<package><metadata><title>Print</title></metadata><manifest>"
+                "<item id='one' href='a.xhtml' media-type='application/xhtml+xml'/>"
+                "</manifest><spine><itemref idref='one'/></spine></package>"},
+            {"OPS/a.xhtml", "<html><head><style>@import 'css/common.css' screen;</style></head>"
+                "<body><p>Printed example</p><p class='hide'>Hidden</p></body></html>"},
+            {"OPS/css/common.css", "@import url(sub/text.css);.hide{display:none}"},
+            {"OPS/css/sub/text.css", "@import '../common.css'; @font-face { font-family: 'ExampleTypeface';"
+                "src: url('../../fonts/face.ttf') format('truetype');} p{font: italic 700 16px/1.5 'ExampleTypeface', serif}"},
+            {"OPS/fonts/face.ttf",font}
+        };
+        QVERIFY(container(book.fileName, content, true));
+        QVERIFY(LibraryStore::saveRecords({book}));
+        LibraryModel model;
+        ReaderEngine e(&model);
+        e.setViewSize(660, 540);
+        QVERIFY2(e.openBook(book.id), qPrintable(e.errorMessage()));
+        QCOMPARE(e.m_publicationFontIds.size(), 1);
+        const auto family = e.m_book->fontAliases.value(QStringLiteral("exampletypeface"));
+        QVERIFY(!family.isEmpty());
+        QCOMPARE(e.textForReading(0).trimmed(), QStringLiteral("Printed example"));
+        const auto format = e.m_docs[0]->begin().begin().fragment().charFormat();
+        QCOMPARE(format.fontFamilies().toStringList().value(0), family);
+        QVERIFY(format.fontItalic() && format.fontWeight() >= QFont::DemiBold);
+        e.closeBook();
+        QVERIFY(e.m_publicationFontIds.isEmpty());
+    }
+
+    void longChapterPositions()
+    {
+        BookRecord book;
+        book.id = book.title = QStringLiteral("ChapterWindow");
+        book.fileName = library.filePath(QStringLiteral("flow.html"));
+        book.format = QStringLiteral("html");
+        book.formatLabel = QStringLiteral("HTML");
+        book.linkMode = true;
+        book.coverName = QStringLiteral("flow.png");
+        const auto para = QStringLiteral("从窗前向远处望去，灯光慢慢亮了起来。书架上有一本文集。").repeated(12);
+        const auto needle = QStringLiteral("向北的列车");
+        const auto html = QStringLiteral("<html><body>") + (QStringLiteral("<p>") + para + QStringLiteral("</p>")).repeated(100)
+            + QStringLiteral("<p>") + para.repeated(48) + QStringLiteral("<b>") + needle + QStringLiteral("</b>。")
+            + para.repeated(15) + QStringLiteral("</p><p>终章。</p></body></html>");
+        QFile file(book.fileName);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(html.toUtf8()) > 0);
+        file.close();
+        QVERIFY(LibraryStore::saveRecords({book}));
+        QImage img(48, 64, QImage::Format_RGB32);
+        img.fill(Qt::gray);
+        QVERIFY(img.save(LibraryStore::coversDir() + QLatin1Char('/') + book.coverName));
+        LibraryModel model;
+        ReaderEngine e(&model);
+        e.setViewSize(670, 590);
+        QVERIFY(e.openBook(book.id));
+        QCOMPARE(e.m_docs.size(), 1u);
+        QVERIFY(e.m_fragments.first().size() > 2);
+        QVERIFY(e.paginating());
+        QVERIFY(!e.m_fragments.first().last().measured);
+        e.setSearchQuery(needle);
+        QCOMPARE(e.searchCount(), 1);
+        e.goToSearchResult(0);
+        const auto position = e.currentLocation();
+        QCOMPARE(position.resourceId, QStringLiteral("0"));
+        QCOMPARE(position.textOffset, e.m_docs[0]->projection.text().indexOf(needle));
+        const auto at = e.textForReading(0).indexOf(needle);
+        QVERIFY2(at >= 0, qPrintable(e.textForReading(0).left(96)));
+        QVERIFY(e.selectPageRange(0, int(at), int(at + needle.size())));
+        const auto note = e.addAnnotationFromSelection(QStringLiteral("highlight"), QStringLiteral("yellow"), {});
+        QVERIFY(!note.isEmpty());
+        QVERIFY(e.toggleBookmark());
+        auto *source = e.m_docs[0].get();
+        e.setFontSize(23);
+        QCOMPARE(e.m_docs[0].get(), source);
+        QTRY_VERIFY_WITH_TIMEOUT(!e.paginating(), 4000);
+        QCOMPARE(e.currentLocation().textOffset, position.textOffset);
+        e.jumpToPage(e.totalPages() - 1);
+        QVERIFY(e.textForReading(0).contains(QStringLiteral("终章")));
+        e.goToBookmark(0);
+        QCOMPARE(e.currentLocation().textOffset, position.textOffset);
+        e.closeBook();
+        QVERIFY(e.openBook(book.id));
+        QCOMPARE(e.currentLocation().textOffset, position.textOffset);
+        e.goToAnnotation(note);
+        QCOMPARE(e.currentLocation().textOffset, position.textOffset);
+        int page = e.currentPage(), offset = 0;
+        auto *piece = e.pageDocument(0, page, offset);
+        QVERIFY(piece && offset > 0);
+        const int view = e.m_docs[0]->projection.toView(int(position.textOffset)) - offset;
+        QVERIFY(piece->toPlainText().mid(view, needle.size()) == needle);
+        QVERIFY(e.m_docs[0]->fragments.size() < size_t(e.m_fragments.first().size()));
+    }
+
+    void dualFlowBoundary()
+    {
+        ReaderEngine e(nullptr);
+        e.setViewSize(1180, 620);
+        e.setDualPage(true);
+        e.m_book = std::make_unique<BookData>();
+        Chapter chunk;
+        chunk.title = QStringLiteral("联动阅读");
+        chunk.html = QStringLiteral("<p>") + QStringLiteral("镜头里是倒映着树影的水面。晨光照在湖畔，一只白鹭飞起。").repeated(1820)
+                   + QStringLiteral("</p>");
+        e.m_book->chapters.append(chunk);
+        e.repaginateNow();
+        QVERIFY(e.activeDual());
+        e.followParallel(.71, true);
+        e.setTheme(QStringLiteral("night"));
+        const auto &parts = e.m_fragments.first();
+        QVERIFY(parts.size() >= 5);
+        const auto nearest = e.parallelPosition(true);
+        QVERIFY(qAbs(nearest - .71) < .02);
+        e.followParallel(nearest + .00001, true);
+        int page = e.currentPage(), offset = 0;
+        const auto *visible = e.pageDocument(0, page, offset);
+        QVERIFY(visible && offset > 0);
+        const auto ink = visible->begin().begin().fragment().charFormat().foreground().color();
+        QVERIFY(ink.lightness() > 125);
+        const int boundary = parts.at(2).page;
+        e.goToPage(boundary - 1);
+        const auto edge = parts.at(2).page;
+        int left = edge - 1, right = edge, first = 0, second = 0;
+        auto *before = e.pageDocument(0, left, first);
+        auto *after = e.pageDocument(0, right, second);
+        QVERIFY(before && after && before != after);
+        QCOMPARE(first + before->characterCount() - 1, second);
+        const auto expected = e.m_docs[0]->projection.selected(second - 8, second + 8);
+        const auto actual = (before->toPlainText().right(8) + after->toPlainText().left(8)).remove(QChar(0x2060));
+        QCOMPARE(actual, expected);
+        QVERIFY(e.beginSelection(e.m_marginX + 6, e.m_marginTop + 6));
+        e.updateSelection(e.m_marginX + 195, e.m_marginTop + 12);
+        auto selectionInfo = QStringLiteral("page %1, pageStart %2, selected %3-%4, text %5, pane %6, h %7")
+            .arg(e.currentPage()).arg(e.m_pageStarts[0][e.currentPage()]).arg(e.m_selAnchor).arg(e.m_selPos)
+            .arg(e.textForReading(0).left(38)).arg(edge).arg(e.m_contentH);
+        e.finishSelection();
+        QVERIFY2(!e.selectedText().isEmpty(), qPrintable(selectionInfo));
+        QCOMPARE(e.m_selChapter, 0);
+        QVERIFY(e.m_selAnchor >= first);
+    }
+
+    void interleavedCellsAndSelections()
+    {
+        BookRecord book;
+        book.id = book.title = QStringLiteral("TwoColumns");
+        book.fileName = library.filePath(QStringLiteral("table.html"));
+        book.format = QStringLiteral("html");
+        book.formatLabel = QStringLiteral("HTML");
+        book.linkMode = true;
+        book.coverName = QStringLiteral("table.png");
+        QStringList left, right;
+        for (int i = 0; i < 32; ++i) {
+            left.append(QStringLiteral("Left%1X").arg(i));
+            right.append(QStringLiteral("Right%1Y").arg(i));
+        }
+        const auto html = QStringLiteral("<html><body><table><caption>Records</caption>"
+            "<thead><tr><th>Left</th><th>Right</th></tr></thead>"
+            "<tr><td width='45%'>%1</td><td>%2</td></tr>"
+            "<tr><td colspan='2'>End of table</td></tr></table></body></html>")
+            .arg(left.join(QStringLiteral("<br/>")), right.join(QStringLiteral("<br/>")));
+        QFile file(book.fileName);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(html.toUtf8()) > 0);
+        file.close();
+        QVERIFY(LibraryStore::saveRecords({book}));
+        QImage img(48, 64, QImage::Format_RGB32);
+        img.fill(Qt::gray);
+        QVERIFY(img.save(LibraryStore::coversDir() + QLatin1Char('/') + book.coverName));
+        LibraryModel model;
+        ReaderEngine e(&model);
+        e.setViewSize(660, 435);
+        QVERIFY(e.openBook(book.id));
+        e.setDualPage(false);
+        QVERIFY(e.totalPages() >= 3);
+        QVERIFY(!e.m_pageRuns.at(0).isEmpty());
+        QString all;
+        int rightPage = -1;
+        for (int i = 0; i < e.totalPages(); ++i) {
+            e.goToPage(i);
+            const auto part = e.textForReading(0);
+            if (part.contains(right.at(16))) rightPage = i;
+            all += part;
+            if (i != 1) continue;
+            QVERIFY2(part.contains(QStringLiteral("Left")) && part.contains(QStringLiteral("Right")), qPrintable(part));
+            QVERIFY(e.selectPageRange(0, 0, -1));
+            QCOMPARE(e.selectedText().simplified(), part.simplified());
+            QVERIFY(!e.addAnnotationFromSelection(QStringLiteral("highlight"), QStringLiteral("green"), {}).isEmpty());
+            const auto marks = model.annotationRecords(book.id);
+            QCOMPARE(marks.size(), 1);
+            QCOMPARE(marks.first().text.simplified(), part.simplified());
+            QVERIFY(marks.first().sourceRanges.size() >= 2);
+        }
+        for (const auto &word : left + right) QCOMPARE(all.count(word), 1);
+        QVERIFY(rightPage > 0);
+        e.setSearchQuery(right.at(16));
+        QTRY_COMPARE_WITH_TIMEOUT(e.searchCount(), 1, 2000);
+        e.goToSearchResult(0);
+        QCOMPARE(e.currentPage(), rightPage);
+        QVERIFY(e.textForReading(0).contains(right.at(16)));
+    }
+
+    void reconnectIllustrationsAndSharedKeys()
+    {
+        BookRecord book;
+        book.id = book.title = QStringLiteral("Illustrations");
+        book.fileName = QStringLiteral("paper.md");
+        book.format = QStringLiteral("markdown");
+        book.formatLabel = QStringLiteral("Markdown");
+        book.coverName = QStringLiteral("refresh.png");
+        book.linkMode = false;
+        QVERIFY(LibraryStore::saveRecords({book}));
+        QFile copy(QDir(LibraryStore::booksDir()).filePath(book.fileName));
+        QVERIFY(copy.open(QIODevice::WriteOnly));
+        copy.write("# Paper\n\nFirst diagram\n\n![A](fig1.png)\n\n![B](fig2.png)\n");
+        copy.close();
+        QImage tile(64, 86, QImage::Format_RGB32);
+        tile.fill(Qt::red);
+        QVERIFY(tile.save(QDir(LibraryStore::coversDir()).filePath(book.coverName)));
+        QVERIFY(tile.save(library.filePath(QStringLiteral("fig1.png"))));
+        tile.fill(Qt::blue);
+        QVERIFY(tile.save(library.filePath(QStringLiteral("fig2.png"))));
+        LibraryModel model;
+        const auto result = model.reconnectAssets(book.id, QUrl::fromLocalFile(library.path()));
+        QVERIFY2(result.value(QStringLiteral("ok")).toBool(), qPrintable(result.value(QStringLiteral("message")).toString()));
+        const auto loaded = parseMarkdownBook(copy.fileName());
+        QCOMPARE(loaded.resources.size(), 2);
+        QVERIFY(!loaded.missingLocalAssets);
+        ReaderEngine left(&model), right(&model);
+        QSignalSpy changed(&right, &ReaderEngine::shortcutsChanged);
+        QVERIFY(!left.setShortcut(QStringLiteral("handTool"), QStringLiteral("Ctrl+Shift+P")));
+        QVERIFY(left.setShortcut(QStringLiteral("handTool"), QStringLiteral("K")));
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(right.shortcut(QStringLiteral("handTool"), QStringLiteral("H")), QStringLiteral("K"));
+    }
+
+    void wordTableAndReview()
+    {
+#ifdef MOREAD_HAS_ARCHIVE
+        const auto file = library.filePath(QStringLiteral("review.docx"));
+        const QByteArray body = R"(<w:document xmlns:w="urn:word" xmlns:m="urn:math"><w:body>
+            <w:p><w:r><w:t>Chapter</w:t><w:commentReference w:id="4"/></w:r>
+            <w:del><w:r><w:delText>Before</w:delText></w:r></w:del>
+            <w:ins><w:r><w:t>After</w:t></w:r></w:ins>
+            <m:oMath><m:f><m:num><m:r><m:t>x</m:t></m:r></m:num><m:den><m:r><m:t>y</m:t></m:r></m:den></m:f></m:oMath></w:p>
+            <w:tbl><w:tblGrid><w:gridCol w:w="300"/><w:gridCol w:w="700"/></w:tblGrid>
+            <w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>
+            <w:p><w:r><w:t>Header</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>Vertical</w:t></w:r></w:p></w:tc>
+            <w:tc><w:tcPr><w:shd w:fill="bbccff"/></w:tcPr><w:p><w:r><w:t>Outer</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr></w:tc><w:tc><w:p><w:r><w:t>Tail</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl></w:body></w:document>)";
+        const QByteArray comments = R"(<w:comments xmlns:w="urn:word"><w:comment w:author="Jo" w:id="4"><w:p><w:r><w:t>Check detail</w:t></w:r></w:p></w:comment></w:comments>)";
+        QVERIFY(container(file, {{"word/document.xml", body}, {"word/comments.xml", comments}}, true));
+        const auto book = parseDocx(file);
+        const auto &chapter = book.chapters.first();
+        const auto &html = chapter.html;
+        QCOMPARE(html.count(QStringLiteral("<table")), 2);
+        QVERIFY2(html.contains(QStringLiteral("Inner")) && html.contains(QStringLiteral("rowspan=\"2\"")), qPrintable(html));
+        QVERIFY(html.contains(QStringLiteral("colspan=\"2\"")) && html.contains(QStringLiteral("<thead>")));
+        QVERIFY(html.contains(QStringLiteral("mread-inline:/math/")));
+        QVERIFY(html.contains(QStringLiteral("<s>Before")) && html.contains(QStringLiteral("<u>After")));
+        QVERIFY(chapter.footnotes.value(QStringLiteral("comment4")).contains(QStringLiteral("Check detail")));
+#else
+        QSKIP("Fixture writer requires libarchive");
+#endif
+    }
+
+    void mangaAndVerticalStrip()
+    {
+        ReaderEngine e(nullptr);
+        e.m_book = std::make_unique<BookData>();
+        auto &book = *e.m_book;
+        book.format = BookFormat::Cbz;
+        book.fixedLayout = true;
+        const QColor colors[] = {Qt::red, Qt::green, Qt::blue};
+        for (int i = 0; i < 3; ++i) {
+            const QString key = QString::number(i);
+            book.comicPages.append(key);
+            QImage img(100, i == 0 ? 50 : 200, QImage::Format_RGB32);
+            img.fill(colors[i]);
+            QBuffer buffer(&book.resources[key]);
+            QVERIFY(buffer.open(QIODevice::WriteOnly));
+            QVERIFY(img.save(&buffer, "BMP"));
+        }
+        e.m_totalPages = 3;
+        e.setViewSize(1000, 660);
+        e.setDualPage(true);
+        e.setRightToLeftPages(true);
+        QCOMPARE(e.hitTestFixedPoint(QPointF(750, 330)).page, 0);
+        QCOMPARE(e.hitTestFixedPoint(QPointF(250, 330)).page, 1);
+        e.setStripMode(true);
+        QVERIFY(!e.activeDual());
+        e.scrollBy(380);
+        QCOMPARE(e.currentPage(), 0);
+        QCOMPARE(e.hitTestFixedPoint(QPointF(500, 300)).page, 1);
+        QImage canvas(1000, 660, QImage::Format_RGB32);
+        QPainter p(&canvas);
+        e.paintSpread(&p, canvas.rect(), e.currentPage());
+        p.end();
+        QCOMPARE(canvas.pixelColor(220, 110), colors[0]);
+        QCOMPARE(canvas.pixelColor(220, 121), colors[1]);
+        QVERIFY(e.beginSelection(100, 220, true));
+        e.updateSelection(300, 420);
+        e.finishSelection();
+        QCOMPARE(e.m_selFixedPage, 1);
+        QVERIFY(qAbs(e.m_selFixedRect.top() - 0.05) < 0.001);
+        e.clearSelection();
+        e.panBy(0, -360);
+        QCOMPARE(e.currentPage(), 1);
+        const auto locator = e.currentLocatorVariant();
+        QVERIFY(qAbs(locator.value(QStringLiteral("scrollOffset")).toDouble() - 0.12) < 0.001);
+        const auto before = e.hitTestFixedPoint(QPointF(480, 210));
+        e.zoomAt(480, 210, true);
+        QVERIFY(QLineF(before.norm, e.hitTestFixedPoint(QPointF(480, 210)).norm).length() < 0.001);
+        e.scrollBy(2600);
+        QCOMPARE(e.currentPage(), 2);
+        QVERIFY(e.goToLocator(locator));
+        QCOMPARE(e.currentPage(), 1);
+        QVERIFY(qAbs(e.m_scrollOffset - 0.12) < 0.001);
+    }
+    void huffAndReconstructedParts()
+    {
+#ifdef MOREAD_HAS_MOBI
+        const auto path = QStringLiteral(MOREAD_NATIVE_ROOT "/libmobi-0.12/tests/samples/sample-unicode-huffdic.mobi");
+        if (!QFileInfo::exists(path)) QSKIP("Optional upstream libmobi fixture unavailable");
+        try {
+            const auto book = BookLoader::load(path);
+            QVERIFY(book.wordCount > 100);
+            QVERIFY(!book.chapters.isEmpty());
+            QVERIFY(!book.toc.isEmpty());
+            QVERIFY(book.chapters.first().id.startsWith(QStringLiteral("part")));
+            qInfo() << "Kindle" << book.chapters.size() << "parts," << book.wordCount << "words," << book.resources.size() << "images";
+        } catch (const BookLoadError &e) {
+            QFAIL(e.what());
+        }
+#else
+        QSKIP("No libmobi");
+#endif
+    }
+
+    void kfxSectionAndTextReference()
+    {
+        const auto varint = [](int v) {
+            QByteArray bytes(1, char((v & 127) | 128));
+            while ((v >>= 7) > 0) bytes.prepend(char(v & 127));
+            return bytes;
+        };
+        const auto ion = [&](int type, QByteArray b) { return QByteArray(1, char(type * 16 + 14)) + varint(int(b.size())) + b; };
+        const auto num = [](int v) { return QByteArray(1, char(0x22)) + char(v >> 8) + char(v & 255); };
+        const auto str = [&](const char *v) { return ion(8, v); };
+        const auto field = [&](int key, QByteArray value) { return varint(key) + value; };
+        const auto v1 = QByteArray("\xe0\x01\x00\xea", 4);
+        const auto reference = ion(13, field(4, str("lines")) + field(403, num(0)));
+        const auto block = ion(13, field(4, str("lines")) + field(146, ion(11, str("Paper lanterns"))));
+        const auto story = ion(13, field(176, str("story")) + field(146, ion(11, ion(13, field(145, reference)))));
+        const auto section = ion(13, field(174, str("section")) + field(141, ion(11, ion(13, field(176, str("story"))))));
+        const auto info = v1 + ion(13, field(413, num(18)) + field(414, num(72)));
+        QByteArray header("CONT\x02\0", 6), index, content;
+        header.resize(18);
+        qToLittleEndian<quint32>(90 + info.size(), header.data() + 6);
+        qToLittleEndian<quint32>(90, header.data() + 10);
+        qToLittleEndian<quint32>(info.size(), header.data() + 14);
+        const auto entity = [&](int type, QByteArray value) {
+            QByteArray e("ENTY\x01\0",6);
+            e.resize(10);
+            qToLittleEndian<quint32>(15, e.data() + 6);
+            e += v1 + char(0xd0) + v1 + value;
+            QByteArray row(24, 0);
+            qToLittleEndian<quint32>(type, row.data());
+            qToLittleEndian<quint32>(type, row.data() + 4);
+            qToLittleEndian<quint64>(content.size(), row.data() + 8);
+            qToLittleEndian<quint64>(e.size(), row.data() + 16);
+            index += row;
+            content += e;
+        };
+        entity(260, section);
+        entity(259, story);
+        entity(145, block);
+        QFile out(library.filePath(QStringLiteral("lamp.kfx")));
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        QVERIFY(out.write(header + index + info + content) > 0);
+        out.close();
+        try {
+            const auto book = BookLoader::load(out.fileName());
+            QCOMPARE(book.chapters.size(), 1);
+            QCOMPARE(book.chapters.first().id, QStringLiteral("section"));
+            QCOMPARE(htmlToPlainText(book.chapters.first().html).trimmed(), QStringLiteral("Paper lanterns"));
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+    }
+    void djvuRaster()
+    {
+#ifdef MOREAD_HAS_DJVU
+        const auto path = QStringLiteral(MOREAD_NATIVE_ROOT "/djvulibre-3.5.30.1/doc/lizard2007.djvu");
+        if (!QFileInfo::exists(path)) QSKIP("No DjVuLibre example");
+        try {
+            const auto book = BookLoader::load(path);
+            QVERIFY(book.fixedLayout && !book.comicPages.isEmpty());
+            QVERIFY(!book.cover.isEmpty() && book.imagePage);
+            if (book.comicPages.size() > 1) QVERIFY(!book.imagePage(1).isNull());
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#else
+        QSKIP("No DjVuLibre");
+#endif
+    }
+    void djvuEmbeddedWords()
+    {
+#ifdef MOREAD_HAS_DJVU
+        const auto path = QStringLiteral(MOREAD_NATIVE_ROOT "/djvulibre-3.5.30.1/doc/djvulibre-book-en.djvu");
+        if (!QFileInfo::exists(path)) QSKIP("No text-layer DjVu sample");
+        try {
+            ReaderEngine e(nullptr);
+            e.m_book = std::make_unique<BookData>(BookLoader::load(path));
+            e.m_totalPages = int(e.m_book->comicPages.size());
+            e.setViewSize(860, 670);
+            QVERIFY(e.m_book->wordPage && e.hasFixedText());
+            const auto page = e.m_book->wordPage(0);
+            QVERIFY(!page.spans.isEmpty());
+            const auto word = std::find_if(page.spans.begin(), page.spans.end(), [](const auto &span) {
+                return span.end - span.start >= 3 && span.box.width() > 0.02;
+            });
+            QVERIFY2(word != page.spans.end(), qPrintable(page.text.left(120)));
+            const auto point = e.pageNormToTarget(0, e.fixedPageTargetAt(0));
+            const auto a = point.map(QPointF(word->box.left(), word->box.center().y()));
+            const auto b = point.map(QPointF(word->box.right(), word->box.center().y()));
+            QVERIFY(e.beginSelection(a.x(), a.y()));
+            e.updateSelection(b.x(), b.y());
+            e.finishSelection();
+            QCOMPARE(e.selectedText(), page.text.mid(word->start, word->end - word->start));
+            QVERIFY(!e.selectedIsPageArea());
+            e.setSearchQuery(e.selectedText());
+            QVERIFY(e.searchCount() > 0);
+            e.goToSearchResult(0);
+            QVERIFY(!e.m_fixedHighlightRects.isEmpty());
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#else
+        QSKIP("No DjVuLibre");
+#endif
+    }
+
+    void helpBookContents()
+    {
+#if defined(Q_OS_WIN) && defined(MOREAD_HAS_MSPACK)
+        const auto path = qEnvironmentVariable("WINDIR") + QStringLiteral("/Help/mui/0804/odbcinst.chm");
+        if (!QFileInfo::exists(path)) QSKIP("No Chinese Windows help example");
+        try {
+            const auto book = BookLoader::load(path);
+            QVERIFY(book.wordCount > 10 && !book.toc.isEmpty());
+            qInfo() << "CHM" << book.toc.size() << "chapters," << book.wordCount << "words";
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#else
+        QSKIP("No Windows CHM example");
+#endif
+    }
+    void sevenZipAndComicInfo()
+    {
+#ifdef MOREAD_HAS_ARCHIVE
+        const auto path = library.filePath(QStringLiteral("leaves.cb7"));
+        QMap<QByteArray, QByteArray> files;
+        files.insert("ComicInfo.xml", "<ComicInfo><Title>Leaves</Title><Manga>YesAndRightToLeft</Manga></ComicInfo>");
+        for (int i : {10, 2}) {
+            QImage img(100, i * 22, QImage::Format_RGB32);
+            img.fill(i == 2 ? Qt::red : Qt::blue);
+            QBuffer buffer(&files[QByteArray::number(i) + ".bmp"]);
+            QVERIFY(buffer.open(QIODevice::WriteOnly));
+            QVERIFY(img.save(&buffer, "BMP"));
+        }
+        QVERIFY(container(path, files, false));
+        try {
+            const auto book = BookLoader::load(path);
+            QCOMPARE(book.title, QStringLiteral("Leaves"));
+            QVERIFY(book.rightToLeft);
+            QCOMPARE(book.comicPages.first(), QStringLiteral("2.bmp"));
+            QCOMPARE(book.imagePage(1).height(), 220);
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#else
+        QSKIP("No libarchive");
+#endif
+    }
+    void xpsFixedCanvas()
+    {
+#if defined(MOREAD_HAS_MUPDF) && defined(MOREAD_HAS_ARCHIVE) && !defined(Q_MOC_RUN)
+        const auto path = library.filePath(QStringLiteral("block.xps"));
+        QMap<QByteArray, QByteArray> files;
+        const QByteArray ns = "http://schemas.microsoft.com/xps/2005/06";
+        files.insert("[Content_Types].xml", R"(<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="fdseq" ContentType="application/vnd.ms-package.xps-fixeddocumentsequence+xml"/><Default Extension="fdoc" ContentType="application/vnd.ms-package.xps-fixeddocument+xml"/><Default Extension="fpage" ContentType="application/vnd.ms-package.xps-fixedpage+xml"/></Types>)");
+        files.insert("_rels/.rels", R"(<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r0" Type="http://schemas.microsoft.com/xps/2005/06/fixedrepresentation" Target="/Sequence.fdseq"/></Relationships>)");
+        files.insert("Sequence.fdseq", "<FixedDocumentSequence xmlns=\"" + ns + "\"><DocumentReference Source=\"/Doc.fdoc\"/></FixedDocumentSequence>");
+        files.insert("Doc.fdoc", "<FixedDocument xmlns=\"" + ns + "\"><PageContent Source=\"/Page.fpage\"/></FixedDocument>");
+        files.insert("Page.fpage", "<FixedPage xmlns=\"" + ns + "\" Width=\"240\" Height=\"160\" xml:lang=\"en\"><Path Fill=\"#DD1111\" Data=\"M 20,20 L 220,20 220,140 20,140 Z\"/></FixedPage>");
+        QVERIFY(container(path, files, true));
+        try {
+            const auto book = BookLoader::load(path);
+            QVERIFY(book.fixedLayout && !book.isPdf && !book.fixedDocumentFile.isEmpty());
+            QCOMPARE(book.pdfPageCount, 1);
+            const QImage img = QImage::fromData(book.cover);
+            QVERIFY(!img.isNull());
+            const auto center = img.pixelColor(img.width() / 2, img.height() / 2);
+            QVERIFY(center.red() > 180 && center.blue() < 60);
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#else
+        QSKIP("Native format dependencies unavailable");
+#endif
+    }
+};
+}
+QTEST_MAIN(mread::FormatTests)
+#include "test_formats.moc"

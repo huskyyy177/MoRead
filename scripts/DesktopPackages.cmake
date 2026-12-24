@@ -1,0 +1,38 @@
+include(GNUInstallDirs)
+option(MOREAD_DEPLOY_QT "Stage the Qt Quick imports, runtime and plugins at install time" ON)
+if(APPLE)
+    set_target_properties(MoRead PROPERTIES
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/assets/Info.plist.in"
+        INSTALL_RPATH "@executable_path/../Frameworks")
+    # Use the same artwork as Windows. iconutil is part of the macOS SDK.
+    set(iconset "${CMAKE_CURRENT_BINARY_DIR}/MoRead.iconset")
+    set(icon "${CMAKE_CURRENT_BINARY_DIR}/MoRead.icns")
+    add_custom_command(OUTPUT "${icon}"
+        COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png"
+                "-DICONSET=${iconset}" "-DOUTPUT=${icon}" -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/MacIcon.cmake"
+        DEPENDS assets/icon.png scripts/MacIcon.cmake VERBATIM)
+    set_source_files_properties("${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    target_sources(MoRead PRIVATE "${icon}")
+    set(moread_resources "MoRead.app/Contents/Resources")
+    set(CPACK_GENERATOR DragNDrop)
+    set(CPACK_DMG_VOLUME_NAME "MoRead")
+else()
+    set_target_properties(MoRead PROPERTIES INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+    install(FILES assets/local.moread.reader.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES assets/icon.png DESTINATION ${CMAKE_INSTALL_DATADIR}/pixmaps RENAME moread.png)
+    set(moread_resources "${CMAKE_INSTALL_DATADIR}/moread")
+    set(CPACK_GENERATOR TGZ)
+endif()
+install(TARGETS MoRead BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES README.md LICENSE assets/English.lex DESTINATION "${moread_resources}")
+install(DIRECTORY docs examples DESTINATION "${moread_resources}")
+if(MOREAD_DEPLOY_QT)
+    qt_generate_deploy_qml_app_script(TARGET MoRead OUTPUT_SCRIPT moread_deploy NO_TRANSLATIONS)
+    install(SCRIPT "${moread_deploy}")
+endif()
+set(CPACK_PACKAGE_NAME MoRead)
+set(CPACK_PACKAGE_VENDOR MoRead)
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Native local ebook and PDF reader")
+set(CPACK_PACKAGE_FILE_NAME "MoRead-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+include(CPack)

@@ -1,0 +1,19 @@
+singleton Theme 1.0 Theme.qml
+singleton Icons 1.0 Icons.qml
+Icon 1.0 Icon.qml
+IconButton 1.0 IconButton.qml
+PillButton 1.0 PillButton.qml
+AppSlider 1.0 AppSlider.qml
+CoverImage 1.0 CoverImage.qml
+BookCard 1.0 BookCard.qml
+Sidebar 1.0 Sidebar.qml
+Toast 1.0 Toast.qml
+ReaderDrawer 1.0 ReaderDrawer.qml
+WorkspaceBar 1.0 WorkspaceBar.qml
+ParallelReading 1.0 ParallelReading.qml
+PdfTools 1.0 PdfTools.qml
+StudyCenter 1.0 StudyCenter.qml
+CatalogCenter 1.0 CatalogCenter.qml
+AccessibleReader 1.0 AccessibleReader.qml
+ExtensionCenter 1.0 ExtensionCenter.qml
+UpdateDialog 1.0 UpdateDialog.qml

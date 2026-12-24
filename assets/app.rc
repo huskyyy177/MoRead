@@ -1,0 +1,30 @@
+// Resource versions come from the CMake project version.
+#include <winver.h>
+1 ICON "icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION MOREAD_FILE_VERSION
+PRODUCTVERSION MOREAD_FILE_VERSION
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "MoRead - Local eBook Reader\0"
+            VALUE "FileVersion", MOREAD_VERSION
+            VALUE "InternalName", "MoRead\0"
+            VALUE "OriginalFilename", "MoRead.exe\0"
+            VALUE "ProductName", "MoRead\0"
+            VALUE "ProductVersion", MOREAD_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -1,0 +1,39 @@
+{
+  "schema": "moread/commands-1",
+  "id": "local.fieldnotes",
+  "name": "田野笔记",
+  "version": "1.0",
+  "description": "本地摘录、标注、词表与段落样式示例。",
+  "actions": [
+    {
+      "label": "摘录观察记录",
+      "type": "export",
+      "template": "## 观察记录 · {{date}}\n\n> {{quote}}\n\n《{{title}}》· {{chapter}} · 第 {{page}} 页\n"
+    },
+    {
+      "label": "标为物候",
+      "type": "highlight",
+      "color": "green",
+      "template": "物候 · {{date}}"
+    },
+    {
+      "label": "生态学术语",
+      "type": "glossary",
+      "entries": {
+        "物候": "生物的生长与活动随季节变化而呈现的周期性现象。",
+        "群落": "在一定空间范围内相互影响的多个物种的种群集合。",
+        "phenology": "物候学，研究生物周期性活动与环境季节变化的关系。"
+      }
+    },
+    {
+      "label": "增大段落间距",
+      "type": "style",
+      "css": "p { margin-bottom: 18px; } h2 { margin-top: 24px; }"
+    },
+    {
+      "label": "查看摘录出处",
+      "type": "show",
+      "template": "《{{title}}》 {{author}}\n{{chapter}} · 第 {{page}} 页\n\n{{selection}}"
+    }
+  ]
+}

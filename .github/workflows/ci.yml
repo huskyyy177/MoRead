@@ -1,0 +1,49 @@
+name: Build MoRead for Windows
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: Run the functional test suite
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Windows x64 · Qt 6.8
+    runs-on: windows-2022
+    env:
+      QT_QPA_PLATFORM: offscreen
+      QT_QUICK_BACKEND: software
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Qt 6.8
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          modules: "qtpdf qtimageformats"
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build native format libraries
+        run: ./scripts/build-formats.ps1
+      - name: Locate the native PDF SDK
+        # The wheel version and native SDK version (1.28.6) differ.
+        run: python -m pip install --only-binary=:all: --no-deps pymupdf==2.1
+      - name: Configure
+        run: cmake --preset windows-release
+      - name: Build
+        run: cmake --build --preset windows-release --parallel 3
+      - name: Functional tests
+        if: inputs.run_tests
+        run: ctest --preset windows-release --output-on-failure
+      - name: Prepare the portable distribution
+        run: ./scripts/deploy.ps1 -QtRoot $env:QT_ROOT_DIR -Zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoRead-windows-release
+          path: dist/*.zip
+          if-no-files-found: error
