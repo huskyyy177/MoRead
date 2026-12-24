@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(MoRead VERSION 1.2.0 LANGUAGES CXX)
+project(MoRead VERSION 1.3.0 LANGUAGES CXX)
 
 # Ninja compares the /showIncludes prefix byte for byte. Some Chinese MSVC
 # installations report an extra space when CMake probes a nested include.
@@ -74,6 +74,7 @@ set(MOREAD_SOURCES
     src/formats/ChmParser.cpp
     src/formats/KfxParser.cpp
     src/formats/CbzParser.cpp
+    src/formats/PublicationStyles.h
     src/core/BackupArchive.h
     src/core/BackupArchive.cpp
     src/core/LibraryStore.h
@@ -83,6 +84,14 @@ set(MOREAD_SOURCES
     src/core/LibraryModel.h
     src/core/ReadingTasks.h
     src/core/LibraryModel.cpp
+    src/core/Preferences.cpp
+    src/core/OcrEngine.h
+    src/core/OcrEngine.cpp
+    src/core/OcrService.cpp
+    src/core/OcrService.h
+    src/core/ReaderOcr.cpp
+    src/core/TranslationClient.cpp
+    src/core/TranslationClient.h
     src/core/LibraryStudy.cpp
     src/core/LocalDictionary.cpp
     src/core/LocalDictionary.h
@@ -93,7 +102,16 @@ set(MOREAD_SOURCES
     src/core/UpdateChecker.cpp
     src/core/LocalExtensions.h
     src/core/LocalExtensions.cpp
+    src/core/MuHelpers.h
+    src/core/PdfStudio.h
+    src/core/PdfStudio.cpp
+    src/core/PdfSignature.h
+    src/core/PdfSignature.cpp
+    src/core/PdfReview.h
+    src/core/PdfReview.cpp
     src/core/PdfWorkspace.h
+    src/core/PdfTextLayer.cpp
+    src/core/PdfTextLayer.h
     src/core/PdfWorkspace.cpp
     src/core/ReaderEngine.h
     src/core/ReaderEngine.cpp
@@ -113,8 +131,25 @@ target_link_libraries(moread_core PUBLIC
     ${MOREAD_ZLIB}
 )
 include(scripts/MuPDF.cmake)
+if(MOREAD_HAS_MUPDF)
+    qt_add_resources(moread_core moread_glyphless PREFIX "/" FILES assets/GlyphLessFont.ttf)
+endif()
+if(WIN32 AND MOREAD_HAS_MUPDF)
+    target_link_libraries(moread_core PRIVATE crypt32 cryptui)
+endif()
 include(scripts/NativeFormats.cmake)
-# The small sorted lexicon is read directly from disk, including in an
+set(MOREAD_COMICS_ENABLED OFF CACHE INTERNAL "7-Zip archive decoder")
+if(MSVC AND MOREAD_HAS_ARCHIVE AND EXISTS "${CMAKE_BINARY_DIR}/moread_comics.dll"
+    AND EXISTS "${CMAKE_BINARY_DIR}/7zip-src/CPP/7zip/Archive/IArchive.h")
+    target_sources(moread_core PRIVATE src/formats/ComicDecoder.cpp src/formats/ComicDecoder.h)
+    target_include_directories(moread_core SYSTEM PRIVATE "${CMAKE_BINARY_DIR}/7zip-src/CPP")
+    target_link_libraries(moread_core PRIVATE ole32 oleaut32)
+    target_compile_definitions(moread_core PUBLIC MOREAD_HAS_7ZIP=1)
+    set(MOREAD_COMICS_ENABLED ON CACHE INTERNAL "7-Zip archive decoder")
+    message(STATUS "7-Zip comic decoder enabled")
+endif()
+include(scripts/Ocr.cmake)
+# The sorted lexicon is read directly from disk, including in an
 # uninstalled build. It never needs a first-run database import.
 configure_file(assets/English.lex "${CMAKE_CURRENT_BINARY_DIR}/English.lex" COPYONLY)
 if(MSVC)
@@ -134,6 +169,9 @@ target_link_libraries(MoRead PRIVATE
     moread_core
     Qt6::Quick Qt6::QuickControls2 Qt6::Qml
 )
+
+include(scripts/Translation.cmake)
+include(scripts/PdfStudio.cmake)
 
 file(GLOB_RECURSE QML_RESOURCES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS
     "qml/*.qml"
@@ -229,6 +267,13 @@ if(BUILD_TESTING)
     add_moread_window_test(moread_format_tests tests/test_formats.cpp)
     add_moread_window_test(moread_exchange_tests tests/test_exchange.cpp)
     target_compile_definitions(moread_format_tests PRIVATE MOREAD_NATIVE_ROOT="${MOREAD_NATIVE_ROOT}/native")
+    if(MOREAD_HAS_DJVU)
+        if(MSVC)
+            target_include_directories(moread_format_tests SYSTEM PRIVATE "${MOREAD_NATIVE_ROOT}/native/djvulibre-3.5.30.1/libdjvu")
+        else()
+            target_include_directories(moread_format_tests SYSTEM PRIVATE "${MOREAD_DJVU_INCLUDE_DIR}")
+        endif()
+    endif()
     if(MOREAD_HAS_ARCHIVE)
         if(MSVC)
             target_include_directories(moread_format_tests SYSTEM PRIVATE "${MOREAD_NATIVE_ROOT}/native/libarchive-3.8.12/libarchive")
@@ -236,8 +281,14 @@ if(BUILD_TESTING)
             target_include_directories(moread_format_tests SYSTEM PRIVATE "${MOREAD_ARCHIVE_INCLUDE_DIR}")
         endif()
     endif()
+    if(MOREAD_OCR_ENABLED)
+        add_moread_window_test(moread_ocr_tests tests/test_ocr.cpp)
+    endif()
     if(MOREAD_HAS_MUPDF)
         add_moread_window_test(moread_pdf_tests tests/test_pdf.cpp)
+        if(TARGET moread_pdf_worker)
+            add_dependencies(moread_pdf_tests moread_pdf_worker)
+        endif()
     endif()
 endif()
 

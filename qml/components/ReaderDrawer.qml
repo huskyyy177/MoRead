@@ -17,6 +17,7 @@ Item {
         if (panel === "search") Qt.callLater(resultList.revealMatch)
     }
     readonly property bool opened: panel.length > 0
+    readonly property bool animateDrawer: GraphicsInfo.api !== GraphicsInfo.Software
     readonly property var tc: engine ? engine.themeColors : ({
         "paper": Qt.rgba(0.984, 0.965, 0.925, 1), "paperEdge": Qt.rgba(0.85, 0.81, 0.73, 1),
         "text": Qt.rgba(0.17, 0.15, 0.13, 1), "muted": Qt.rgba(0.56, 0.51, 0.44, 1),
@@ -36,6 +37,7 @@ Item {
     signal noteEditRequested(string id, string note, string colorKey, string excerpt, string location)
     signal pdfToolsRequested()
     signal checkUpdatesRequested()
+    signal settingsRequested()
     signal annotationDeleteRequested(string id)
 
     function alpha(c, a) {
@@ -78,7 +80,7 @@ Item {
         color: "#000000"
         opacity: root.opened ? (root.tc.dark ? 0.48 : 0.22) : 0.0
         visible: opacity > 0.01
-        Behavior on opacity { NumberAnimation { duration: 200 } }
+        Behavior on opacity { enabled: root.animateDrawer; NumberAnimation { duration: 200 } }
         MouseArea {
             anchors.fill: parent
             onClicked: root.closeRequested()
@@ -95,7 +97,7 @@ Item {
         width: root.drawerWidth
         x: parent.width - reveal * width
         color: root.tc.paper
-        Behavior on reveal { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on reveal { enabled: root.animateDrawer; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
         // Swallow clicks/wheel events inside the drawer so they do not reach the dim layer.
         MouseArea {
@@ -154,6 +156,18 @@ Item {
                 }
             }
 
+            IconButton {
+                visible: root.panel === "settings"
+                anchors.right: parent.right
+                anchors.rightMargin: 146
+                anchors.verticalCenter: parent.verticalCenter
+                icon: "settings_2"
+                iconColor: root.tc.text
+                buttonSize: 32
+                iconSize: 17
+                tooltip: "应用设置 (Ctrl+,)"
+                onClicked: root.settingsRequested()
+            }
             PillButton {
                 objectName: "settingsCheckUpdates"
                 visible: root.panel === "settings"
@@ -1024,6 +1038,105 @@ Item {
                     width: settingsFlick.width - 16
                     spacing: 0
 
+                    // ---- PDF options ----
+                    Text {
+                        visible: root.engine && root.engine.fixedLayout
+                        text: "版面与图像"
+                        color: root.tc.text
+                        font.family: Theme.uiFont
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                    }
+                    Item { width: 1; height: 8; visible: root.engine && root.engine.fixedLayout }
+                    Row {
+                        visible: root.engine && root.engine.fixedLayout
+                        width: parent.width
+                        spacing: 8
+                        Repeater {
+                            model: [
+                                { "key": "fitWidth", "label": "适合宽度" },
+                                { "key": "fitHeight", "label": "适合高度" },
+                                { "key": "fitPage", "label": "适合整页" }
+                            ]
+                            delegate: Rectangle {
+                                objectName: "fixed_" + modelData.key
+                                readonly property bool selected: root.engine ? (modelData.key === "fitWidth" ? root.engine.fitWidth
+                                                                                 : (modelData.key === "fitHeight" ? root.engine.fitHeight
+                                                                                 : (!root.engine.fitWidth && !root.engine.fitHeight && root.engine.zoomPercent === 100))) : false
+                                width: (settingsCol.width - 16) / 3
+                                height: 36
+                                radius: 10
+                                color: selected ? root.tc.accent : (pdfOptMouse.containsMouse ? root.hoverColor : "transparent")
+                                border.width: 1
+                                border.color: selected ? root.tc.accent : root.borderColor
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: selected ? "#FBF6EA" : root.tc.text
+                                    font.family: Theme.uiFont
+                                    font.pixelSize: 12
+                                    font.weight: selected ? Font.DemiBold : Font.Normal
+                                }
+                                MouseArea {
+                                    id: pdfOptMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (modelData.key === "fitWidth") root.engine.setFitWidth(!root.engine.fitWidth)
+                                        else if (modelData.key === "fitHeight") root.engine.setFitHeight(!root.engine.fitHeight)
+                                        else root.engine.fitPage()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Item { width: 1; height: 10; visible: root.engine && root.engine.fixedLayout }
+                    Column {
+                        visible: root.engine && root.engine.fixedLayout && root.engine.formatLabel === "PDF"
+                        width: parent.width
+                        spacing: 12
+                        Repeater {
+                            model: [
+                                { "key": "crop", "label": "自动裁白边", "hint": "裁掉页面四周的空白区域" },
+                                { "key": "dark", "label": "PDF 深色阅读", "hint": "反转页面颜色，减轻夜间阅读时的眩光" }
+                            ]
+                            delegate: Row {
+                                width: settingsCol.width
+                                spacing: 10
+                                Column {
+                                    width: parent.width - 56
+                                    spacing: 2
+                                    Text {
+                                        text: modelData.label
+                                        color: root.tc.text
+                                        font { family: Theme.uiFont; pixelSize: 13; weight: Font.Medium }
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        text: modelData.hint
+                                        color: root.faintText
+                                        font { family: Theme.uiFont; pixelSize: 12 }
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                                ToggleSwitch {
+                                    objectName: "fixed_" + modelData.key
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    checked: root.engine && (modelData.key === "crop" ? root.engine.cropMargins : root.engine.pdfDark)
+                                    activeColor: root.tc.accent
+                                    offColor: root.borderColor
+                                    knobColor: root.cardColor
+                                    onToggled: {
+                                        if (modelData.key === "crop") root.engine.setCropMargins(!root.engine.cropMargins)
+                                        else root.engine.setPdfDark(!root.engine.pdfDark)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Item { width: 1; height: 24; visible: root.engine && root.engine.fixedLayout }
+
                     // ---- Theme ----
                     Text {
                         text: "阅读主题"
@@ -1455,105 +1568,6 @@ Item {
                         }
                     }
 
-                    // ---- PDF options ----
-                    Item { width: 1; height: 22; visible: root.engine && root.engine.fixedLayout }
-                    Text {
-                        visible: root.engine && root.engine.fixedLayout
-                        text: "版面与图像"
-                        color: root.tc.text
-                        font.family: Theme.uiFont
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                    }
-                    Item { width: 1; height: 8; visible: root.engine && root.engine.fixedLayout }
-                    Row {
-                        visible: root.engine && root.engine.fixedLayout
-                        width: parent.width
-                        spacing: 8
-                        Repeater {
-                            model: [
-                                { "key": "fitWidth", "label": "适合宽度" },
-                                { "key": "fitHeight", "label": "适合高度" },
-                                { "key": "fitPage", "label": "适合整页" }
-                            ]
-                            delegate: Rectangle {
-                                objectName: "fixed_" + modelData.key
-                                readonly property bool selected: root.engine ? (modelData.key === "fitWidth" ? root.engine.fitWidth
-                                                                                 : (modelData.key === "fitHeight" ? root.engine.fitHeight
-                                                                                 : (!root.engine.fitWidth && !root.engine.fitHeight && root.engine.zoomPercent === 100))) : false
-                                width: (settingsCol.width - 16) / 3
-                                height: 36
-                                radius: 10
-                                color: selected ? root.tc.accent : (pdfOptMouse.containsMouse ? root.hoverColor : "transparent")
-                                border.width: 1
-                                border.color: selected ? root.tc.accent : root.borderColor
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: modelData.label
-                                    color: selected ? "#FBF6EA" : root.tc.text
-                                    font.family: Theme.uiFont
-                                    font.pixelSize: 12
-                                    font.weight: selected ? Font.DemiBold : Font.Normal
-                                }
-                                MouseArea {
-                                    id: pdfOptMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (modelData.key === "fitWidth") root.engine.setFitWidth(!root.engine.fitWidth)
-                                        else if (modelData.key === "fitHeight") root.engine.setFitHeight(!root.engine.fitHeight)
-                                        else root.engine.fitPage()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Item { width: 1; height: 10; visible: root.engine && root.engine.fixedLayout }
-                    Column {
-                        visible: root.engine && root.engine.fixedLayout && root.engine.formatLabel === "PDF"
-                        width: parent.width
-                        spacing: 12
-                        Repeater {
-                            model: [
-                                { "key": "crop", "label": "自动裁白边", "hint": "裁掉页面四周的空白区域" },
-                                { "key": "dark", "label": "PDF 深色阅读", "hint": "反转页面颜色，减轻夜间阅读时的眩光" }
-                            ]
-                            delegate: Row {
-                                width: settingsCol.width
-                                spacing: 10
-                                Column {
-                                    width: parent.width - 56
-                                    spacing: 2
-                                    Text {
-                                        text: modelData.label
-                                        color: root.tc.text
-                                        font { family: Theme.uiFont; pixelSize: 13; weight: Font.Medium }
-                                    }
-                                    Text {
-                                        width: parent.width
-                                        text: modelData.hint
-                                        color: root.faintText
-                                        font { family: Theme.uiFont; pixelSize: 12 }
-                                        wrapMode: Text.Wrap
-                                    }
-                                }
-                                ToggleSwitch {
-                                    objectName: "fixed_" + modelData.key
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    checked: root.engine && (modelData.key === "crop" ? root.engine.cropMargins : root.engine.pdfDark)
-                                    activeColor: root.tc.accent
-                                    offColor: root.borderColor
-                                    knobColor: root.cardColor
-                                    onToggled: {
-                                        if (modelData.key === "crop") root.engine.setCropMargins(!root.engine.cropMargins)
-                                        else root.engine.setPdfDark(!root.engine.pdfDark)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     Column {
                         width: parent.width
                         visible: root.engine && !root.engine.fixedLayout
@@ -1782,48 +1796,13 @@ Item {
                         }
                     }
 
-                    // ---- Network (opt-in lookup / translation) ----
                     Item { width: 1; height: 22 }
-                    Text {
-                        text: "联网"
-                        color: root.tc.text
-                        font.family: Theme.uiFont
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
+                    PillButton {
+                        compact: true
+                        text: "应用设置 · 侧栏、翻译与缓存"
+                        icon: "settings_2"
+                        onClicked: root.settingsRequested()
                     }
-                    Item { width: 1; height: 8 }
-                    Row {
-                        width: parent.width
-                        spacing: 10
-                        Column {
-                            width: parent.width - 56
-                            spacing: 2
-                            Text {
-                                text: "联网查词与翻译"
-                                color: root.tc.text
-                                font.family: Theme.uiFont
-                                font.pixelSize: 13
-                                font.weight: Font.Medium
-                            }
-                            Text {
-                                width: parent.width
-                                text: "默认关闭。开启后，主动查词且离线词典未命中时，会将所选文字发送给翻译和词典服务。"
-                                color: root.faintText
-                                font.family: Theme.uiFont
-                                font.pixelSize: 12
-                                wrapMode: Text.Wrap
-                            }
-                        }
-                        ToggleSwitch {
-                            anchors.verticalCenter: parent.verticalCenter
-                            checked: root.engine ? root.engine.allowNetwork : false
-                            activeColor: root.tc.accent
-                            offColor: root.borderColor
-                            knobColor: root.cardColor
-                            onToggled: root.engine.setAllowNetwork(!root.engine.allowNetwork)
-                        }
-                    }
-
                     // ---- Custom shortcuts ----
                     Item { width: 1; height: 22 }
                     Row {

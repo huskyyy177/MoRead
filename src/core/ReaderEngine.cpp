@@ -1,6 +1,7 @@
 #include "ReaderEngine.h"
 #include "BookLoader.h"
 #include "PdfWorkspace.h"
+#include "PdfStudio.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #undef small
@@ -34,9 +35,7 @@
 #include <QKeySequence>
 #include <QLinearGradient>
 #include <QMimeData>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
+#include "TranslationClient.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QPdfBookmarkModel>
@@ -56,7 +55,6 @@
 #include <QTextImageFormat>
 #include <QTextTable>
 #include <QUrl>
-#include <QUrlQuery>
 #include <QUuid>
 #include <QXmlStreamWriter>
 #include <algorithm>
@@ -273,6 +271,11 @@ ReaderEngine::ReaderEngine(LibraryModel *library, QObject *parent)
     : QObject(parent)
     , m_library(library)
 {
+    setupOcr();
+    m_studio = new PdfStudio(this);
+    connect(m_studio, &PdfStudio::saved, this, [this](const QString &path) {
+        if (m_library) emit m_library->fileCreated(QStringLiteral("已保存 PDF 编辑副本"), path);
+    });
     QSettings s;
     m_fontSize = qBound(14, s.value(QStringLiteral("reader/fontSize"), 19).toInt(), 32);
     m_lineHeight = qBound(1.25, s.value(QStringLiteral("reader/lineHeight"), 1.72).toDouble(), 2.3);
@@ -288,6 +291,17 @@ ReaderEngine::ReaderEngine(LibraryModel *library, QObject *parent)
 
     m_defaultSettings = currentSettingsMap();
     if (m_library) {
+        m_allowNetwork = m_library->preferences().value(QStringLiteral("allowLookup")).toBool();
+        connect(m_library, &LibraryModel::clearCachesRequested, this, &ReaderEngine::clearPageCache);
+        connect(m_library, &LibraryModel::preferenceChanged, this, [this](const QString &key) {
+            if (key == u"allowLookup") {
+                m_allowNetwork = m_library->preferences().value(key).toBool();
+                if (!m_allowNetwork && m_lookupLoading) closeLookup();
+                emit networkChanged();
+            }
+            if (key.startsWith(QStringLiteral("translation")) && m_lookupLoading) closeLookup();
+            if (key == u"pageCacheMiB" || key == u"prefetch") clearPageCache();
+        });
         auto *extensions = qobject_cast<LocalExtensions *>(m_library->extensions());
         connect(extensions, &LocalExtensions::changed, this, [this, extensions] {
             if (m_styleCommand.isEmpty()) return;
@@ -626,9 +640,7 @@ QString ReaderEngine::readingText(int side, QVector<int> *positions) const
     QString source;
     SourceRanges ranges;
     if (m_book->fixedLayout) {
-        if (m_book->wordPage) source = m_book->wordPage(page).text;
-        else if (m_pdf && hasFixedText() && page < m_pdf->pageCount()) source = m_pdf->getAllText(page).text();
-        else return {};
+        source = fixedText(page);
         ranges.append({0, int(source.size())});
     } else {
         const int ch = chapterForGlobalPage(page);
@@ -675,8 +687,8 @@ bool ReaderEngine::selectPageRange(int side, int start, int end)
     if (m_book->fixedLayout) {
         QList<QPolygonF> polygons;
         QString selected;
-        if (m_book->wordPage) {
-            const auto layer = m_book->wordPage(page);
+        if (m_ocrPages.contains(page) || m_book->wordPage) {
+            const auto layer = pageWords(page);
             polygons = layer.regions(a, b);
             selected = layer.text.mid(a, b - a).trimmed();
         } else {
@@ -2022,7 +2034,7 @@ void ReaderEngine::runSearch()
     m_fixedHighlightPage = -1;
     m_fixedHighlightRects.clear();
     m_searchNeedle = normalizedForSearch(m_searchQuery, nullptr, fixedLayout()).trimmed();
-    m_searching = m_book && !m_searchNeedle.isEmpty() && (!fixedLayout() || m_pdf || m_book->wordPage);
+    m_searching = m_book && !m_searchNeedle.isEmpty() && (!fixedLayout() || hasFixedText());
     if (m_searching)
         continueSearch();
     else
@@ -2068,8 +2080,9 @@ void ReaderEngine::continueSearch()
         if (!pdf && !m_docs.at(chapter)) {
             if (layoutChapter(chapter)) updatePaginationIndex(true);
         }
-        const QString raw = pdf ? (m_pdf ? m_pdf->getAllText(chapter).text() : m_book->wordPage(chapter).text)
-                                : m_docs.at(chapter)->projection.text();
+        QString raw = pdf ? fixedText(chapter) : m_docs.at(chapter)->projection.text();
+        const auto imageBase = raw.size() + 1;
+        if (!pdf && m_ocrPages.contains(chapter)) raw += QLatin1Char('\n') + pageWords(chapter).text;
         QVector<int> rawMap;
         const QString plain = normalizedForSearch(raw, &rawMap, pdf);
         qsizetype start = m_searchOffset;
@@ -2088,15 +2101,20 @@ void ReaderEngine::continueSearch()
             hit.pos = rawMap.at(idx);
             hit.length = rawMap.at(start - 1) - hit.pos + 1;
             const int sourcePos = hit.pos, sourceEnd = hit.pos + hit.length;
-            if (!pdf) {
+            if (!pdf && sourcePos >= imageBase) {
+                hit.imageText = true;
+                hit.pos = int(sourcePos - imageBase);
+            } else if (!pdf) {
+                if (sourceEnd > imageBase) continue;
                 const auto &projection = m_docs.at(chapter)->projection;
                 hit.pos = projection.toView(sourcePos);
                 hit.length = projection.toView(sourceEnd, true) - hit.pos;
             }
-            hit.localPage = pdf ? chapter : pageForPosition(chapter, hit.pos);
+            hit.localPage = pdf ? chapter : hit.imageText ? 0 : pageForPosition(chapter, hit.pos);
             hit.globalPage = pdf ? chapter : chapterStart(chapter) + hit.localPage;
             hit.chapterTitle = pdf ? QStringLiteral("第 %1 页").arg(chapter + 1)
                                    : m_book->chapters.at(chapter).title;
+            if (hit.imageText || (pdf && m_ocrPages.contains(chapter))) hit.chapterTitle += QStringLiteral(" · OCR");
             const int from = qMax(0, sourcePos - (pdf ? 40 : 16));
             const int to = sourceEnd + (pdf ? 52 : 16);
             hit.snippet = collapseWhitespace(raw.mid(from, to - from));
@@ -2192,18 +2210,24 @@ void ReaderEngine::jumpToHit(int index)
     m_currentSearchIndex = index;
     if (m_incremental && layoutChapter(m_hits.at(index).chapter)) updatePaginationIndex(true);
     const SearchHit hit = m_hits.at(index);
+    if (hit.imageText) {
+        updateCurrentFromGlobal(chapterStart(hit.chapter), true);
+        emit ocrPreview(pageWords(hit.chapter).text, hit.chapterTitle);
+        emit searchChanged();
+        return;
+    }
     if (m_book->fixedLayout) {
         m_highlight = Highlight();
         m_fixedHighlightPage = hit.globalPage;
         m_fixedHighlightRects.clear();
         // Calculating glyph bounds for every match can dominate a PDF search.
         // Only the result the reader actually navigates to needs its geometry.
-        if (m_pdf) {
+        if (m_pdf && !m_ocrPages.contains(hit.globalPage)) {
             const auto sel = m_pdf->getSelectionAtIndex(hit.globalPage, hit.pos, hit.length);
             if (sel.isValid() && !sel.bounds().isEmpty())
                 m_fixedHighlightRects = normalizedRectList(pdfSelectionPolygons(sel, hit.globalPage));
-        } else if (m_book->wordPage) {
-            const auto layer = m_book->wordPage(hit.globalPage);
+        } else if (m_ocrPages.contains(hit.globalPage) || m_book->wordPage) {
+            const auto layer = pageWords(hit.globalPage);
             m_fixedHighlightRects = normalizedRectList(layer.regions(hit.pos, hit.pos + hit.length));
         }
         updateCurrentFromGlobal(hit.globalPage, true);
@@ -2415,11 +2439,36 @@ bool ReaderEngine::loadFixedPdf(const QString &path, const QString &password)
 
 bool ReaderEngine::unlockPdf(const QString &password)
 {
-    if (!m_book || !m_book->isPdf || !m_pdfPasswordRequired || m_pdfPath.isEmpty())
+    if (!m_book || !m_pdfPasswordRequired) return false;
+    if (m_book->protectedComic) {
+        if (password.isEmpty()) {
+            setError(QStringLiteral("请输入漫画的打开密码"));
+            return false;
+        }
+        try {
+            auto pages = parseComicArchive(m_book->sourcePath, m_book->format, password);
+            if (pages.comicPages.isEmpty()) {
+                setError(QStringLiteral("密码不正确，无法读取漫画页面"));
+                return false;
+            }
+            *m_book = std::move(pages);
+            m_totalPages = int(m_book->comicPages.size());
+            m_rtlPages = m_book->rightToLeft;
+            loadBookSettingsForCurrent();
+            buildToc();
+            m_pdfPasswordRequired = false;
+            emit passwordChanged();
+        } catch (const BookLoadError &e) {
+            setError(e.message());
+            return false;
+        } catch (const std::exception &) {
+            setError(QStringLiteral("漫画解码失败，请检查可用内存和文件完整性"));
+            return false;
+        }
+    } else if (!m_book->isPdf || m_pdfPath.isEmpty() || !loadFixedPdf(m_pdfPath, password)) {
         return false;
-    if (!loadFixedPdf(m_pdfPath, password))
-        return false;
-    m_activeDual = m_dualPage && m_stageSize.width() >= kDualMinWidth;
+    }
+    m_activeDual = m_dualPage && !stripMode() && m_stageSize.width() >= kDualMinWidth;
     m_currentPage = qBound(0, m_savedChapter, qMax(0, m_totalPages - 1));
     if (m_activeDual && m_currentPage % 2 == 1)
         --m_currentPage;
@@ -2459,7 +2508,7 @@ QString ReaderEngine::pdfThumbnail(int page, int width)
     const QSize size(qBound(1, qRound(pw * scale), 2048), qBound(1, qRound(ph * scale), 2048));
     QImage img;
     if (comic()) {
-        img = comicImage(page);
+        img = m_book->previewPage ? m_book->previewPage(page, qMax(size.width(), size.height())) : comicImage(page);
         if (m_rotation) img = img.transformed(QTransform().rotate(m_rotation));
     } else img = renderPdfPage(page, size);
     if (img.isNull())
@@ -2623,14 +2672,14 @@ bool ReaderEngine::openBook(const QString &bookId)
                 --m_currentPage;
             m_currentChapter = m_currentPage;
         }
+    } else if (m_book->protectedComic && m_book->comicPages.isEmpty()) {
+        m_pdfPasswordRequired = true;
+        m_totalPages = m_currentPage = m_currentChapter = 0;
+        emit passwordChanged();
+        emit tocChanged();
     } else if (m_book->fixedLayout) {
         m_totalPages = m_book->comicPages.size();
-        if (!m_book->fixedDocumentFile.isEmpty()) {
-            m_pdf = std::make_unique<QPdfDocument>();
-            ok = m_pdf->load(m_book->fixedDocumentFile) == QPdfDocument::Error::None && m_pdf->pageCount() > 0;
-            if (ok) m_totalPages = m_pdf->pageCount();
-            else setError(QStringLiteral("无法打开固定版式文档"));
-        } else if (!m_book->fixedPages.isEmpty()) {
+        if (!m_book->fixedPages.isEmpty()) {
             m_fixedBuffer = std::make_unique<QBuffer>();
             m_fixedBuffer->setData(printFixedPages(*m_book));
             m_fixedBuffer->open(QIODevice::ReadOnly);
@@ -2695,6 +2744,11 @@ bool ReaderEngine::openBook(const QString &bookId)
 void ReaderEngine::clearLoaded()
 {
     stopPdfRender();
+    m_ocrTimer.stop();
+    m_ocrRequest.clear();
+    m_ocrPages.clear();
+    m_ocrCache.clear();
+    m_ocrStamp.clear();
     m_comicSerials.clear();
     m_styleCommand.clear();
     m_extensionCss.clear();
@@ -2740,6 +2794,7 @@ void ReaderEngine::clearLoaded()
     m_pdfLinks.reset();
     m_pdfLinksPage = -1;
     m_pdfScan.stop();
+    if (m_studio->active()) m_studio->stop();
     m_nativePdf.reset();
     m_pdfOpenError.clear();
     m_pdfLinked = false;
@@ -3314,8 +3369,31 @@ void ReaderEngine::paintReflowContent(QPainter *p, const QRectF &slotRect, int g
     p->restore();
 }
 
-static qint64 pdfCacheLimit()
+void ReaderEngine::clearPageCache()
 {
+    stopPdfRender();
+    if (m_nativePdf) m_nativePdf->trim();
+    m_pdfCache.clear();
+    m_pdfCacheBytes = 0;
+    m_thumbCache.clear();
+    m_comicCache.clear();
+    m_pdfCropCache.clear();
+    if (!m_cachePaused) emit presentationChanged();
+}
+
+qint64 ReaderEngine::pageCacheBytes() const
+{
+    qint64 bytes = m_pdfCacheBytes + 1024LL * m_comicCache.totalCost();
+    for (const auto &entry : m_thumbCache) bytes += 2 * entry.size();
+    return bytes;
+}
+
+int ReaderEngine::pageCacheLimitMiB() const { return int(pdfCacheLimit() >> 20); }
+
+qint64 ReaderEngine::pdfCacheLimit() const
+{
+    const int configured = m_library ? m_library->preferences().value(QStringLiteral("pageCacheMiB")).toInt() : 0;
+    if (configured > 0) return qint64(configured) << 20;
     // At most a small share of current free memory per visible pane. Sample
     // infrequently so panning across tile boundaries never polls the OS per tile.
     static thread_local QElapsedTimer clock;
@@ -3561,6 +3639,7 @@ QRectF ReaderEngine::rotatedCropRect(int page) const
 
 void ReaderEngine::prefetchPdfNeighbors()
 {
+    if (m_library && !m_library->preferences().value(QStringLiteral("prefetch")).toBool()) return;
     if (!m_book || !m_book->isPdf || !m_pdf || m_pdfPasswordRequired || m_totalPages <= 0)
         return;
     const int page = m_currentPage + spreadStep();
@@ -3578,6 +3657,7 @@ void ReaderEngine::prefetchPdfNeighbors()
     QTimer::singleShot(60, m_pdf.get(), [this, page, px, appearance]() {
         if (m_cachePaused || page != m_currentPage + spreadStep() || m_pdfPasswordRequired || page >= m_pdf->pageCount()
             || appearance != m_rotation + (m_pdfDark ? 1000 : 0) || !cachedPdfImage(page, px, {}, appearance).isNull()) return;
+        if (m_library && !m_library->preferences().value(QStringLiteral("prefetch")).toBool()) return;
         if (queuePdfRender(page, px, {}, true)) dispatchPdfRender();
     });
 }
@@ -4184,6 +4264,13 @@ bool ReaderEngine::fixedPageRawSize(int page, qreal *pw, qreal *ph) const
     }
     if (page < 0 || page >= m_book->comicPages.size())
         return false;
+    if (m_book->rasterSize) {
+        const auto size = m_book->rasterSize(page);
+        if (size.isEmpty()) return false;
+        *pw = size.width();
+        *ph = size.height();
+        return true;
+    }
     const QSize size = m_comicSizes.contains(page) ? m_comicSizes.value(page) : comicImage(page).size();
     if (size.width() <= 0 || size.height() <= 0)
         return false;
@@ -4564,8 +4651,7 @@ bool ReaderEngine::beginSelection(qreal x, qreal y, bool forceBox)
             return false;
         if (!forceBox && hasFixedText() && m_checkedTextPage != h.page) {
             m_checkedTextPage = h.page;
-            m_pageHasText = m_book->wordPage ? !m_book->wordPage(h.page).text.trimmed().isEmpty()
-                                              : (m_pdf && !m_pdf->getAllText(h.page).text().trimmed().isEmpty());
+            m_pageHasText = !fixedText(h.page).trimmed().isEmpty();
         }
         // An image-only page still accepts clicks on links, fields and notes.
         // Skip all caret probes during a drag and explain on release.
@@ -4574,8 +4660,8 @@ bool ReaderEngine::beginSelection(qreal x, qreal y, bool forceBox)
             m_selActive = true;
             return true;
         }
-        if (!forceBox && m_book->wordPage) {
-            const auto layer = m_book->wordPage(h.page);
+        if (!forceBox && (m_ocrPages.contains(h.page) || m_book->wordPage)) {
+            const auto layer = pageWords(h.page);
             const int pos = layer.caret(h.norm, false);
             if (pos < 0) return false;
             m_pdfSelPage = h.page;
@@ -4638,8 +4724,8 @@ void ReaderEngine::updateSelection(qreal x, qreal y)
     const QPointF pt(x, y);
     if (m_book->fixedLayout) {
         if (m_pdfSelPage >= 0 && m_pdfSelPage == m_checkedTextPage && !m_pageHasText) return;
-        if (m_pdfSelPage >= 0 && m_book->wordPage) {
-            const auto layer = m_book->wordPage(m_pdfSelPage);
+        if (m_pdfSelPage >= 0 && (m_ocrPages.contains(m_pdfSelPage) || m_book->wordPage)) {
+            const auto layer = pageWords(m_pdfSelPage);
             const auto target = fixedPageTargetAt(m_pdfSelPage);
             if (target.isEmpty()) return;
             const auto cursor = pageNormToTarget(m_pdfSelPage, target).inverted().map(pt);
@@ -4716,7 +4802,8 @@ void ReaderEngine::finishSelection()
     if (!hasSelection()) {
         if (m_pdfSelPage >= 0 && m_pdfSelPage == m_checkedTextPage && !m_pageHasText && m_emptyPageNotice != m_pdfSelPage) {
             m_emptyPageNotice = m_pdfSelPage;
-            emit notice(QStringLiteral("本页没有可选文字。按住 Shift 拖动，或切换到「框选」复制图像。"));
+            emit notice(ocrSupported() ? QStringLiteral("本页没有可选文字。可使用「文字识别」，或按 Shift 拖动框选图像。")
+                                       : QStringLiteral("本页没有可选文字。按住 Shift 拖动，或切换到「框选」复制图像。"));
         }
         if (m_selActive || m_selFixedPage >= 0 || m_pdfSelPage >= 0)
             clearSelectionInternal();
@@ -6020,7 +6107,7 @@ bool isReservedShortcut(const QString &clean)
 {
     static const QStringList reserved = {QStringLiteral("Up"), QStringLiteral("Down"), QStringLiteral("Space"), QStringLiteral("PgDown"), QStringLiteral("PgUp"),
         QStringLiteral("Home"), QStringLiteral("End"), QStringLiteral("Esc"), QStringLiteral("F11"),
-        QStringLiteral("Ctrl+G"), QStringLiteral("Ctrl+O"), QStringLiteral("Ctrl+C"), QStringLiteral("Ctrl+Shift+="),
+        QStringLiteral("Ctrl+,"), QStringLiteral("Ctrl+G"), QStringLiteral("Ctrl+O"), QStringLiteral("Ctrl+C"), QStringLiteral("Ctrl+Shift+="),
         QStringLiteral("Ctrl+Tab"), QStringLiteral("Ctrl+Shift+Tab"), QStringLiteral("Ctrl+W"), QStringLiteral("Ctrl+T"),
         QStringLiteral("F6"), QStringLiteral("Ctrl+Shift+P"), QStringLiteral("Ctrl+A"), QStringLiteral("Tab"),
         QStringLiteral("Ctrl+S"), QStringLiteral("Ctrl+Shift+S"), QStringLiteral("Ctrl+\\")};
@@ -6222,150 +6309,81 @@ void ReaderEngine::stopSpeaking()
 
 void ReaderEngine::setAllowNetwork(bool value)
 {
-    if (m_allowNetwork == value)
+    if (m_library) {
+        m_library->setPreference(QStringLiteral("allowLookup"), value);
         return;
+    }
+    if (m_allowNetwork == value) return;
     m_allowNetwork = value;
-    if (!value)
-        closeLookup();
+    if (!value && m_lookupLoading) closeLookup();
     QSettings().setValue(QStringLiteral("network/allowLookup"), value);
     emit networkChanged();
 }
 
-void ReaderEngine::lookupText(const QString &text)
+void ReaderEngine::lookupText(const QString &text) { lookup(text, false, false, false); }
+void ReaderEngine::lookupOffline(const QString &text) { lookup(text, true, false, false); }
+bool ReaderEngine::localTranslationAvailable() const { return TranslationClient::localAvailable(); }
+void ReaderEngine::translateLocal(const QString &text) { lookup(text, true, true, false); }
+void ReaderEngine::translateText(const QString &text, bool once) { lookup(text, false, true, once); }
+
+void ReaderEngine::lookup(const QString &text, bool localOnly, bool forceTranslation, bool once)
 {
-    const QString query = cleanInsertedChars(text).simplified().left(60);
+    const QString query = cleanInsertedChars(text).simplified();
     if (query.isEmpty()) {
-        emit notice(QStringLiteral("请先选中要查询的文字"));
+        emit notice(QStringLiteral("请先选中或输入要查询的文字"));
         return;
     }
     closeLookup();
-    m_lookupQuery = query;
     m_lookupVisible = true;
-    const QString local = m_library ? m_library->localDefinition(query) : QString();
-    if (!local.isEmpty()) {
+    m_lookupQuery = query;
+    const auto finish = [this](const QString &value, const QString &status, bool success) {
         m_lookupLoading = false;
-        m_lookupResult = local;
+        m_lookupSuccess = success;
+        m_lookupResult = value;
+        m_lookupStatus = status;
         emit lookupChanged();
         emit lookupsUpdated();
-        return;
+    };
+    if (query.size() > 4096)
+        return finish(QStringLiteral("一次可翻译至多 4096 个字符。请缩小选区，原文没有发送。"), QStringLiteral("选区过长"), false);
+    if (!forceTranslation && m_library) {
+        const auto local = m_library->localDefinition(query);
+        if (!local.isEmpty()) return finish(local, QStringLiteral("本地释义"), true);
     }
-    if (!m_allowNetwork) {
-        m_lookupLoading = false;
-        m_lookupResult = QStringLiteral("离线词典未收录这个词。联网查词/翻译已关闭。\n可在书架的「笔记与文献 → 词典」中导入本地词典。");
-        emit lookupChanged();
-        emit lookupsUpdated();
-        emit notice(QStringLiteral("离线词典未收录这个词"));
-        return;
+    const bool sentence = !forceTranslation && !localOnly && !m_allowNetwork && query.size() > 3
+        && (query.contains(QLatin1Char(' ')) || isCjkChar(query.front()));
+    const bool offline = (localOnly && forceTranslation)
+        || ((sentence || (forceTranslation && !m_allowNetwork && !once)) && localTranslationAvailable());
+    if (!offline && (localOnly || (!m_allowNetwork && !once))) {
+        const bool missing = m_library && !m_library->lexiconInfo().value(QStringLiteral("heads")).toInt();
+        const auto hint = missing ? QStringLiteral("未找到可用的 English.lex，请将随包词库放在程序同目录。")
+                                  : QStringLiteral("离线词典未收录这段文字。可以调整选词，或翻译整个句子。");
+        return finish(hint + (!m_allowNetwork ? QStringLiteral("\n自动联网翻译已关闭，可点「单次翻译」。") : QString()),
+                      missing ? QStringLiteral("词库不可用") : QStringLiteral("未找到释义"), false);
+    }
+    if (!m_translator) {
+        m_translator = new TranslationClient(this);
+        connect(m_translator, &TranslationClient::progress, this, [this](const QString &status) {
+            m_lookupStatus = status;
+            emit lookupChanged();
+        });
+        connect(m_translator, &TranslationClient::finished, this, finish);
     }
     m_lookupLoading = true;
-    m_lookupResult = QStringLiteral("正在查询…");
-    emit lookupChanged();
-    emit lookupsUpdated();
-
-    if (!m_net)
-        m_net = new QNetworkAccessManager(this);
-    auto *nam = qobject_cast<QNetworkAccessManager *>(m_net);
-
-    // 1) Translation (MyMemory free API). Chinese <-> English auto direction.
-    bool hasCjk = false;
-    for (const QChar c : query) {
-        if (isCjkChar(c)) {
-            hasCjk = true;
-            break;
-        }
-    }
-    QUrl trUrl(QStringLiteral("https://api.mymemory.translated.net/get"));
-    QUrlQuery trq;
-    trq.addQueryItem(QStringLiteral("q"), query);
-    trq.addQueryItem(QStringLiteral("langpair"), hasCjk ? QStringLiteral("zh-CN|en") : QStringLiteral("en|zh-CN"));
-    trUrl.setQuery(trq);
-    QNetworkRequest trReq(trUrl);
-    trReq.setTransferTimeout(9000);
-    QNetworkReply *trReply = nam->get(trReq);
-    const QString captured = query;
-    connect(trReply, &QNetworkReply::finished, this, [this, trReply, captured]() {
-        trReply->deleteLater();
-        if (!m_lookupVisible || !m_allowNetwork || m_lookupQuery != captured)
-            return;
-        QString translation;
-        if (trReply->error() == QNetworkReply::NoError) {
-            const QJsonDocument d = QJsonDocument::fromJson(trReply->readAll());
-            translation = d.object().value(QStringLiteral("responseData")).toObject().value(QStringLiteral("translatedText")).toString().trimmed();
-        }
-        QString current = m_lookupResult;
-        current.remove(QStringLiteral("正在查询…"));
-        if (!translation.isEmpty())
-            current += QStringLiteral("\n翻译：%1\n").arg(translation);
-        else
-            current += QStringLiteral("\n翻译：暂时无法获取（请检查网络）\n");
-        m_lookupResult = current.trimmed();
-        m_lookupLoading = false;
-        emit lookupChanged();
-        emit lookupsUpdated();
-    });
-
-    // 2) English dictionary definition (only when the query is a single Latin word).
-    static const QRegularExpression wordRe(QStringLiteral("^[A-Za-z][A-Za-z'-]{1,30}$"));
-    if (!hasCjk && wordRe.match(query).hasMatch()) {
-        QNetworkRequest dictReq(QUrl(QStringLiteral("https://api.dictionaryapi.dev/api/v2/entries/en/") + query.toLower()));
-        dictReq.setTransferTimeout(9000);
-        QNetworkReply *dictReply = nam->get(dictReq);
-        connect(dictReply, &QNetworkReply::finished, this, [this, dictReply, captured]() {
-            dictReply->deleteLater();
-            if (!m_lookupVisible || !m_allowNetwork || m_lookupQuery != captured)
-                return;
-            QString extra;
-            if (dictReply->error() == QNetworkReply::NoError) {
-                const QJsonDocument d = QJsonDocument::fromJson(dictReply->readAll());
-                const QJsonArray arr = d.array();
-                if (!arr.isEmpty()) {
-                    const QJsonObject first = arr.at(0).toObject();
-                    const QString phonetic = first.value(QStringLiteral("phonetic")).toString();
-                    if (!phonetic.isEmpty())
-                        extra += QStringLiteral("音标：%1\n").arg(phonetic);
-                    const QJsonArray meanings = first.value(QStringLiteral("meanings")).toArray();
-                    for (const QJsonValue &mv : meanings) {
-                        const QJsonObject mo = mv.toObject();
-                        const QString pos = mo.value(QStringLiteral("partOfSpeech")).toString();
-                        const QJsonArray defs = mo.value(QStringLiteral("definitions")).toArray();
-                        for (int i = 0; i < defs.size() && i < 2; ++i) {
-                            const QString def = defs.at(i).toObject().value(QStringLiteral("definition")).toString();
-                            if (!def.isEmpty())
-                                extra += QStringLiteral("· %1 %2\n").arg(pos, def);
-                        }
-                        if (extra.size() > 500)
-                            break;
-                    }
-                }
-            }
-            QString current = m_lookupResult;
-            if (!extra.isEmpty()) {
-                if (current == QStringLiteral("正在查询…"))
-                    current.clear();
-                current += QStringLiteral("\n词典释义：\n") + extra.trimmed();
-                m_lookupResult = current.trimmed();
-                emit lookupChanged();
-                emit lookupsUpdated();
-            }
-        });
-    }
+    m_lookupResult = QStringLiteral("正在翻译…");
+    auto prefs = m_library ? m_library->preferences() : QVariantMap();
+    if (offline) prefs.insert(QStringLiteral("translationService"), QStringLiteral("local"));
+    m_translator->start(query, prefs);
 }
 
 void ReaderEngine::closeLookup()
 {
-    if (!m_lookupVisible)
-        return;
-    m_lookupVisible = false;
-    m_lookupLoading = false;
+    if (!m_lookupVisible) return;
+    if (m_translator) m_translator->cancel();
+    m_lookupVisible = m_lookupLoading = m_lookupSuccess = false;
     m_lookupQuery.clear();
     m_lookupResult.clear();
-    if (m_net) {
-        const auto replies = m_net->findChildren<QNetworkReply *>();
-        for (auto *reply : replies) {
-            if (reply->isRunning())
-                reply->abort();
-        }
-    }
+    m_lookupStatus.clear();
     emit lookupChanged();
 }
 
@@ -6430,6 +6448,7 @@ QString ReaderEngine::exportAnnotations(const QString &format)
     }
     if (json) {
         QVariantMap root;
+        if (review && m_nativePdf) root.insert(QStringLiteral("pdfAssociations"), m_nativePdf->associatedObjects());
         root.insert(QStringLiteral("bookId"), m_bookId);
         root.insert(QStringLiteral("title"), m_title);
         root.insert(QStringLiteral("author"), m_author);
@@ -6451,6 +6470,17 @@ QString ReaderEngine::exportAnnotations(const QString &format)
             const QString type = a.value(QStringLiteral("typeLabel")).toString();
             const QString loc = a.value(QStringLiteral("location")).toString();
             md += QStringLiteral("## %1. %2 · %3\n\n").arg(idx).arg(type, loc);
+            if (a.value(QStringLiteral("source")) == QStringLiteral("pdf")) {
+                QStringList details;
+                details << QStringLiteral("对象 #%1").arg(a.value(QStringLiteral("number")).toInt());
+                if (a.value(QStringLiteral("replyTo")).toInt() > 0)
+                    details << QStringLiteral("回复 #%1").arg(a.value(QStringLiteral("replyTo")).toInt());
+                for (auto k : {"created", "modified", "attachment"}) {
+                    const auto v = a.value(QString::fromLatin1(k)).toString();
+                    if (!v.isEmpty()) details << v;
+                }
+                md += details.join(QStringLiteral(" · ")) + QStringLiteral("\n\n");
+            }
             const QString text = a.value(QStringLiteral("text")).toString().trimmed();
             if (!text.isEmpty()) {
                 const QStringList lines = text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);

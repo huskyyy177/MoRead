@@ -17,7 +17,7 @@ BookData parseDocx(const QString &path);
 BookData parseMobi(const QString &path);
 BookData parseKindleParts(const QString &path);
 BookData parseCbz(const QString &path);
-BookData parseComicArchive(const QString &path, BookFormat format);
+BookData parseComicArchive(const QString &path, BookFormat format, const QString &password = {});
 BookData parseDjvu(const QString &path);
 BookData parseChm(const QString &path);
 BookData parseXps(const QString &path);

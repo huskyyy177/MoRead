@@ -830,8 +830,8 @@ private slots:
 
         // Network lookup is opt-in (off by default) and can be toggled.
         QVERIFY(!e.allowNetwork());
-        e.lookupText(QStringLiteral("测试"));
-        QCOMPARE(e.lookupQuery(), QStringLiteral("测试"));
+        e.lookupText(QStringLiteral("missingwordxyzabc"));
+        QCOMPARE(e.lookupQuery(), QStringLiteral("missingwordxyzabc"));
         QVERIFY(e.lookupResult().contains(QStringLiteral("关闭")));
         e.setAllowNetwork(true);
         QVERIFY(e.allowNetwork());

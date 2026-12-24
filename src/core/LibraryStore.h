@@ -16,6 +16,7 @@
 #include <stop_token>
 
 namespace mread {
+struct WordLayer;
 
 struct BookmarkRecord {
     qint64 rowId = 0;
@@ -143,6 +144,14 @@ public:
     static qint64 totalReadingSeconds();
     static qint64 todayReadingSeconds();
     static int sessionCount();
+    static QString ocrRevision(const QString &path);
+    static bool hasOcrPage(const QString &id, const QString &stamp, int page, bool withText = true);
+    static QSet<int> ocrPages(const QString &id, const QString &stamp, bool withText = true);
+    static WordLayer ocrLayer(const QString &id, const QString &stamp, int page);
+    static bool storeOcr(const QString &id, const QString &stamp, int page, const WordLayer &layer);
+    static bool retagOcrAfterReview(const QString &id, const QString &before, const QString &after);
+    static bool clearOcr(const QString &id = {}, const QString &keep = {});
+    static QVariantMap ocrStats();
     static bool rebuildSearchStream(const QString &bookId, int count,
                                     const std::function<bool(int, int &, QString &)> &read,
                                     const QString &stamp, const QString &workerDbPath);

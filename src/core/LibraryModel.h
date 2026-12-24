@@ -15,6 +15,7 @@
 namespace mread {
 
 struct BookData;
+class OcrService;
 
 // Only the first and last reading positions should display 0% and 100%.
 inline int readingPercent(qreal progress)
@@ -27,6 +28,7 @@ inline int readingPercent(qreal progress)
 class LibraryModel : public QAbstractListModel
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY preferencesChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY countChanged)
     Q_PROPERTY(int favoritesCount READ favoritesCount NOTIFY statsChanged)
@@ -47,6 +49,7 @@ class LibraryModel : public QAbstractListModel
     Q_PROPERTY(QString loadError READ loadError NOTIFY loadErrorChanged)
     Q_PROPERTY(QString importStatus READ importStatus NOTIFY importProgressChanged)
     Q_PROPERTY(int pendingIndexes READ pendingIndexes NOTIFY indexChanged)
+    Q_PROPERTY(QObject* ocr READ ocr CONSTANT)
     Q_PROPERTY(QObject* catalog READ catalog CONSTANT)
     Q_PROPERTY(QObject* extensions READ extensions CONSTANT)
     Q_PROPERTY(QObject* updates READ updates CONSTANT)
@@ -78,6 +81,10 @@ public:
 
     explicit LibraryModel(QObject *parent = nullptr);
     ~LibraryModel() override;
+    QVariantMap preferences() const { return m_preferences; }
+    Q_INVOKABLE bool setPreference(const QString &key, const QVariant &value);
+    Q_INVOKABLE void resetPreferences();
+    Q_INVOKABLE void clearPageCaches();
     int pendingIndexes() const { return int(m_pendingIndexes.size()); }
     QObject *catalog() const { return m_catalog; }
     QObject *extensions() const { return m_extensions; }
@@ -142,6 +149,9 @@ public:
     Q_INVOKABLE void requestSearch(const QString &query);
     ReadingTasks &tasks() { return m_tasks; }
     Q_INVOKABLE int rebuildSearchIndexAll();
+    Q_INVOKABLE int scanLibraryOcr();
+    QObject *ocr() const;
+    OcrService *ocrService() const { return m_ocr; }
     Q_INVOKABLE int scanMissing();
     Q_INVOKABLE QString backupAuto();
     Q_INVOKABLE QVariantMap restoreBackup(const QString &path);
@@ -152,6 +162,7 @@ public:
     Q_INVOKABLE QString exportCitations(const QStringList &ids, const QString &format);
     Q_INVOKABLE QString exportResearch(const QString &query, const QString &type, const QString &format);
     Q_INVOKABLE QString localDefinition(const QString &word) const;
+    Q_INVOKABLE QVariantMap lexiconInfo() const;
     Q_INVOKABLE QVariantList localDictionaries() const;
     Q_INVOKABLE bool loadDictionary(const QString &filePath);
     Q_INVOKABLE bool removeDictionary(const QString &name);
@@ -181,6 +192,9 @@ public:
     Q_INVOKABLE void refreshIfChanged();
 
 signals:
+    void preferenceChanged(const QString &key);
+    void preferencesChanged();
+    void clearCachesRequested();
     void countChanged();
     void statsChanged();
     void filterChanged();
@@ -203,6 +217,9 @@ signals:
     void searchCompleted(const QString &query, const QVariantList &entries);
 
 private:
+    OcrService *m_ocr = nullptr;
+    void loadPreferences();
+    QVariantMap m_preferences;
     int recordIndexById(const QString &id) const;
     int visibleRowOfRecord(int recordIndex) const;
     void rebuildVisible();

@@ -16,6 +16,11 @@ public:
     bool open(const QString &filePath, QString *error = nullptr);
     bool openFromData(const QByteArray &data, QString *error = nullptr);
 
+    bool requiresExtraCodec() const {
+        for (const auto &entry : m_entries)
+            if (entry.encrypted || (entry.method != 0 && entry.method != 8)) return true;
+        return false;
+    }
     bool isValid() const { return m_valid; }
     bool contains(const QString &name) const;
     QStringList names() const;

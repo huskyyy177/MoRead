@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 Rectangle {
@@ -11,330 +12,179 @@ Rectangle {
     property int readingCount: 0
     property int finishedCount: 0
     property string storageText: ""
-
+    readonly property bool rail: library.preferences.compactShelf
+    readonly property bool narrow: width < 212
+    readonly property bool shortView: height < 660
+    property bool formatsOpen: true
     signal collectionRequested(string key)
     signal formatRequested(string key)
+    signal settingsRequested()
+    signal dictionaryRequested()
+    color: "#EDECE3"
+    readonly property color secondary: "#68776D"
+    readonly property var formats: [
+        ["all", "全部格式", "layers"], ["epub", "EPUB", "book_open"], ["pdf", "PDF", "pdf_edit"],
+        ["txt", "TXT", "file_text"], ["kindle", "Kindle 系列", "book_marked"], ["other", "其他格式", "book_copy"]
+    ]
+    Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: "#DCDDD1" }
 
-    readonly property bool shortView: height < 590
-    width: 232
-    color: Theme.bgDeep
-
-    component NavRow: Rectangle {
-        id: nav
-        property string label: ""
-        property string iconName: ""
+    component SideAction: AbstractButton {
+        id: action
+        required property string glyph
         property int count: -1
-        property bool active: false
-        signal clicked()
-        width: parent ? parent.width : 0
-        height: root.shortView ? 35 : 42
-        radius: 10
-        color: active ? Theme.surface : (navMouse.containsMouse ? "#88FCF9F3" : "transparent")
-        Behavior on color { ColorAnimation { duration: 120 } }
-
-        Rectangle {
-            visible: nav.active
-            x: 0
-            anchors.verticalCenter: parent.verticalCenter
-            width: 3
-            height: 18
-            radius: 1.5
-            color: Theme.accent
+        property bool current: false
+        property bool small: false
+        implicitHeight: small ? (root.shortView ? 30 : 34) : (root.shortView ? 36 : 42)
+        Layout.fillWidth: true
+        hoverEnabled: true
+        Accessible.name: text
+        Accessible.selected: current
+        ToolTip.visible: hovered && root.rail
+        ToolTip.text: text
+        ToolTip.delay: 300
+        leftPadding: root.rail ? 0 : (root.narrow ? 11 : 14)
+        rightPadding: leftPadding
+        background: Rectangle {
+            radius: 10
+            color: action.current ? (action.small ? "#DCE5D9" : Theme.accent)
+                                    : action.hovered ? "#F9F8F1" : "transparent"
+            border.width: action.visualFocus ? 2 : 0
+            border.color: Theme.gold
+            Behavior on color { ColorAnimation { duration: 110 } }
         }
-        Icon {
-            id: navIcon
-            x: 18
-            anchors.verticalCenter: parent.verticalCenter
-            name: nav.iconName
-            size: 18
-            color: nav.active ? Theme.accent : Theme.muted
+        contentItem: RowLayout {
+            spacing: root.narrow ? 9 : 12
+            Item { visible: root.rail; Layout.fillWidth: true }
+            Icon {
+                name: action.glyph
+                size: action.small ? 15 : 18
+                color: action.current ? (action.small ? Theme.accent : "#F8F6EB") : action.hovered ? Theme.accent : root.secondary
+                strokeWidth: action.current ? 2 : 1.75
+            }
+            Item { visible: root.rail; Layout.fillWidth: true }
+            Text {
+                visible: !root.rail
+                Layout.fillWidth: true
+                text: action.text
+                color: action.current ? (action.small ? Theme.accent : "white") : Theme.inkSoft
+                font { family: Theme.uiFont; pixelSize: action.small ? 13 : 14; weight: action.current ? Font.DemiBold : Font.Medium }
+                elide: Text.ElideRight
+            }
+            Text {
+                visible: !root.rail && action.count >= 0
+                text: action.count < 0 ? "" : String(action.count)
+                color: action.current ? "#DAE8D7" : root.secondary
+                font { family: Theme.uiFont; pixelSize: 12 }
+            }
+            Icon { visible: action.current && action.small && !root.rail; name: "check"; size: 15; color: Theme.accent }
         }
-        Text {
-            anchors.left: navIcon.right
-            anchors.leftMargin: 12
-            anchors.right: navCount.left
-            anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            text: nav.label
-            color: nav.active ? Theme.ink : Theme.inkSoft
-            font.family: Theme.uiFont
-            font.pixelSize: 14
-            font.weight: nav.active ? Font.DemiBold : Font.Normal
-            elide: Text.ElideRight
-        }
-        Text {
-            id: navCount
-            visible: nav.count >= 0
-            anchors.right: parent.right
-            anchors.rightMargin: 14
-            anchors.verticalCenter: parent.verticalCenter
-            text: nav.count >= 0 ? nav.count : ""
-            color: nav.active ? Theme.accent : Theme.muted
-            font.family: Theme.uiFont
-            font.pixelSize: 12
-            font.weight: nav.active ? Font.DemiBold : Font.Normal
-        }
-        MouseArea {
-            id: navMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: nav.clicked()
-        }
-    }
-
-    component FormatRow: Rectangle {
-        id: fmt
-        property string label: ""
-        property string key: ""
-        property color dotColor: Theme.faint
-        property bool active: false
-        signal clicked()
-        width: parent ? parent.width : 0
-        height: root.shortView ? 29 : 34
-        radius: 9
-        color: active ? Theme.surface : (fmtMouse.containsMouse ? "#77FCF9F3" : "transparent")
-        Behavior on color { ColorAnimation { duration: 120 } }
-
-        Rectangle {
-            x: 20
-            anchors.verticalCenter: parent.verticalCenter
-            width: 7
-            height: 7
-            radius: 3.5
-            color: fmt.dotColor
-        }
-        Text {
-            anchors.left: parent.left
-            anchors.leftMargin: 38
-            anchors.right: parent.right
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            text: fmt.label
-            color: fmt.active ? Theme.ink : Theme.inkSoft
-            font.family: Theme.uiFont
-            font.pixelSize: 13
-            font.weight: fmt.active ? Font.DemiBold : Font.Normal
-            elide: Text.ElideRight
-        }
-        Icon {
-            visible: fmt.active
-            anchors.right: parent.right
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            name: "check"
-            size: 14
-            color: Theme.accent
-        }
-        MouseArea {
-            id: fmtMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: fmt.clicked()
-        }
-    }
-
-    // Right divider.
-    Rectangle {
-        anchors.right: parent.right
-        width: 1
-        height: parent.height
-        color: "#D9D0BF"
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.leftMargin: 16
-        anchors.rightMargin: 16
+        anchors.leftMargin: root.rail ? 10 : (root.narrow ? 12 : 16)
+        anchors.rightMargin: anchors.leftMargin + 1
         anchors.topMargin: root.shortView ? 12 : 24
-        anchors.bottomMargin: root.shortView ? 8 : 18
-        spacing: 0
-
-        // Brand.
+        anchors.bottomMargin: root.shortView ? 10 : 17
+        spacing: root.shortView ? 8 : 14
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: 6
-            spacing: 12
+            Layout.leftMargin: root.rail ? 0 : 5
+            spacing: 9
             Rectangle {
-                width: 44
-                height: 44
-                radius: 13
+                visible: !root.rail
+                width: 36; height: 36; radius: 11
                 color: Theme.accent
-                Icon {
-                    anchors.centerIn: parent
-                    name: "book_open"
-                    size: 23
-                    color: "#F6EEDC"
-                }
-                Rectangle {
-                    x: parent.width - 12
-                    y: 8
-                    width: 7
-                    height: 7
-                    radius: 3.5
-                    color: "#D9B375"
-                }
+                Icon { anchors.centerIn: parent; name: "book_open"; size: 21; color: "#FFF5D3" }
             }
-            Column {
+            ColumnLayout {
+                visible: !root.rail
                 Layout.fillWidth: true
-                spacing: 0
-                Text {
-                    text: "墨阅"
-                    color: Theme.ink
-                    font.family: Theme.displayFont
-                    font.pixelSize: 31
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: 2
-                }
-                Text {
-                    text: "MoRead · 本地阅读"
-                    color: Theme.muted
-                    font.family: Theme.uiFont
-                    font.pixelSize: 11
-                    font.letterSpacing: 0.5
-                }
+                spacing: -1
+                Text { text: "墨阅"; color: Theme.ink; font { family: Theme.displayFont; pixelSize: 23; weight: Font.DemiBold; letterSpacing: 2 } }
+                Text { text: "MoRead"; color: root.secondary; font { family: Theme.uiFont; pixelSize: 11; letterSpacing: 1 } }
+            }
+            IconButton {
+                objectName: "collapseShelf"
+                Layout.alignment: Qt.AlignHCenter
+                icon: root.rail ? "chevron_right" : "menu"
+                buttonSize: 34; iconSize: 18; radius: 9
+                hoverBg: Theme.surface; iconColor: root.secondary
+                tooltip: root.rail ? "展开书架侧栏" : "收起书架侧栏"
+                onClicked: library.setPreference("compactShelf", !root.rail)
             }
         }
-
-        Item { Layout.preferredHeight: root.shortView ? 10 : 30 }
-
-        Text {
-            Layout.leftMargin: 18
-            Layout.bottomMargin: 6
-            text: "书  架"
-            color: Theme.muted
-            font.family: Theme.uiFont
-            font.pixelSize: 12
-            font.weight: Font.DemiBold
-            font.letterSpacing: 2
-        }
-
-        NavRow {
+        Flickable {
+            id: flick
             Layout.fillWidth: true
-            label: "全部书籍"
-            iconName: "library"
-            count: root.allCount
-            active: root.collection === "all"
-            onClicked: root.collectionRequested("all")
-        }
-        Item { Layout.preferredHeight: 4 }
-        NavRow {
-            Layout.fillWidth: true
-            label: "最近阅读"
-            iconName: "clock"
-            count: root.recentCount
-            active: root.collection === "recent"
-            onClicked: root.collectionRequested("recent")
-        }
-        Item { Layout.preferredHeight: 4 }
-        NavRow {
-            Layout.fillWidth: true
-            label: "我的收藏"
-            iconName: "heart"
-            count: root.favoriteCount
-            active: root.collection === "favorites"
-            onClicked: root.collectionRequested("favorites")
-        }
-
-        Item { Layout.preferredHeight: root.shortView ? 10 : 26 }
-
-        Text {
-            Layout.leftMargin: 18
-            Layout.bottomMargin: 6
-            text: "格  式"
-            color: Theme.muted
-            font.family: Theme.uiFont
-            font.pixelSize: 12
-            font.weight: Font.DemiBold
-            font.letterSpacing: 2
-        }
-
-        FormatRow { Layout.fillWidth: true; label: "全部格式"; key: "all"; dotColor: Theme.accent; active: root.formatFilter === "all"; onClicked: root.formatRequested("all") }
-        FormatRow { Layout.fillWidth: true; label: "EPUB"; key: "epub"; dotColor: "#2E7D5B"; active: root.formatFilter === "epub"; onClicked: root.formatRequested("epub") }
-        FormatRow { Layout.fillWidth: true; label: "PDF"; key: "pdf"; dotColor: "#B0493A"; active: root.formatFilter === "pdf"; onClicked: root.formatRequested("pdf") }
-        FormatRow { Layout.fillWidth: true; label: "TXT"; key: "txt"; dotColor: "#B88A4D"; active: root.formatFilter === "txt"; onClicked: root.formatRequested("txt") }
-        FormatRow { Layout.fillWidth: true; label: "Kindle 系列"; key: "kindle"; dotColor: "#2F6E8E"; active: root.formatFilter === "kindle"; onClicked: root.formatRequested("kindle") }
-        FormatRow { Layout.fillWidth: true; label: "其他格式"; key: "other"; dotColor: "#7B6A9B"; active: root.formatFilter === "other"; onClicked: root.formatRequested("other") }
-
-        Item { Layout.fillHeight: true }
-
-        // Reading overview card.
-        Rectangle {
-            Layout.fillWidth: true
-            visible: root.height >= 730
-            Layout.preferredHeight: 158
-            radius: 16
+            Layout.fillHeight: true
             clip: true
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: "#275143" }
-                GradientStop { position: 1.0; color: "#153127" }
-            }
-            Rectangle {
-                x: parent.width - 56
-                y: -38
-                width: 140
-                height: 140
-                radius: 70
-                color: "transparent"
-                border.width: 1.5
-                border.color: "#33D7B377"
-            }
-            Rectangle {
-                x: parent.width - 28
-                y: -12
-                width: 92
-                height: 92
-                radius: 46
-                color: "transparent"
-                border.width: 1.2
-                border.color: "#26D7B377"
-            }
-            Column {
-                anchors.fill: parent
-                anchors.margins: 16
-                spacing: 6
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: width
+            contentHeight: nav.implicitHeight + 2
+            ScrollBar.vertical: ScrollBar { width: 5; policy: flick.contentHeight > flick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+            ColumnLayout {
+                id: nav
+                width: parent.width
+                spacing: root.shortView ? 2 : 4
                 Text {
-                    text: "阅 读 手 记"
-                    color: "#D7B377"
-                    font.family: Theme.uiFont
-                    font.pixelSize: 10
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: 1.6
+                    visible: !root.rail
+                    Layout.leftMargin: 13; Layout.topMargin: root.shortView ? 1 : 8; Layout.bottomMargin: 5
+                    text: "书架"; color: root.secondary
+                    font { family: Theme.uiFont; pixelSize: 12; weight: Font.Medium; letterSpacing: 1 }
                 }
-                Text {
-                    width: parent.width
-                    text: "把时间交给文字，\n把世界留给自己。"
-                    color: "#F7F0DF"
-                    font.family: Theme.displayFont
-                    font.pixelSize: 17
-                    lineHeight: 1.3
+                Repeater {
+                    model: [["all", "全部书籍", "library_big", root.allCount], ["recent", "最近阅读", "clock", root.recentCount],
+                            ["favorites", "我的收藏", "heart", root.favoriteCount], ["reading", "正在读", "book_open", root.readingCount],
+                            ["finished", "已读完", "circle_check", root.finishedCount]]
+                    delegate: SideAction {
+                        required property var modelData
+                        objectName: "nav_" + modelData[0]
+                        glyph: modelData[2]; text: modelData[1]; count: modelData[3]
+                        current: root.collection === modelData[0]
+                        onClicked: root.collectionRequested(modelData[0])
+                    }
                 }
-                Item { Layout.preferredHeight: 2 }
-                Text {
-                    text: "在读 " + root.readingCount + " 本  ·  已读完 " + root.finishedCount + " 本"
-                    color: "#C9D5CC"
-                    font.family: Theme.uiFont
-                    font.pixelSize: 12
+                Rectangle { Layout.topMargin: 9; Layout.bottomMargin: 5; Layout.fillWidth: true; Layout.leftMargin: 9; Layout.rightMargin: 9; height: 1; color: "#D7DACD" }
+                AbstractButton {
+                    visible: !root.rail
+                    Layout.fillWidth: true
+                    implicitHeight: 27
+                    Accessible.name: "展开或收起格式筛选"
+                    contentItem: RowLayout {
+                        Text { Layout.leftMargin: 13; Layout.fillWidth: true; text: "文件格式"; color: root.secondary; font { family: Theme.uiFont; pixelSize: 12; weight: Font.Medium } }
+                        Icon { Layout.rightMargin: 13; name: root.formatsOpen ? "chevron_down" : "chevron_right"; size: 16; color: root.secondary }
+                    }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    onClicked: root.formatsOpen = !root.formatsOpen
                 }
-                Text {
-                    text: root.storageText
-                    color: "#93A79C"
-                    font.family: Theme.uiFont
-                    font.pixelSize: 11
+                Repeater {
+                    model: root.formatsOpen || root.rail ? root.formats : []
+                    delegate: SideAction {
+                        required property var modelData
+                        objectName: "format_" + modelData[0]
+                        small: true; glyph: modelData[2]; text: modelData[1]
+                        current: root.formatFilter === modelData[0]
+                        onClicked: root.formatRequested(modelData[0])
+                    }
                 }
             }
         }
-
-        Item { Layout.preferredHeight: 12 }
-
-        Text {
-            Layout.alignment: Qt.AlignHCenter
-            visible: root.height >= 530
-            text: "墨阅 MoRead  " + Qt.application.version
-            color: Theme.faint
-            font.family: Theme.uiFont
-            font.pixelSize: 10
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 3
+            Rectangle { Layout.fillWidth: true; height: 1; color: "#D7DACD"; Layout.bottomMargin: 5 }
+            SideAction { objectName: "shelfDictionary"; glyph: "languages"; text: "词典与翻译"; onClicked: root.dictionaryRequested() }
+            SideAction { objectName: "shelfSettings"; glyph: "settings_2"; text: "设置"; onClicked: root.settingsRequested() }
+            Text {
+                visible: !root.rail && root.height > 740
+                Layout.leftMargin: 13
+                Layout.topMargin: 4
+                text: root.storageText
+                font { family: Theme.uiFont; pixelSize: 11 }
+                color: root.secondary
+            }
         }
     }
 }

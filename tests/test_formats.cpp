@@ -11,6 +11,11 @@
 #include <archive.h>
 #include <archive_entry.h>
 #endif
+#if defined(MOREAD_HAS_DJVU) && !defined(Q_MOC_RUN)
+#include <ddjvuapi.h>
+#endif
+#include "core/FixedPage.h"
+#include "core/OcrService.h"
 #include "core/BookLoader.h"
 #include "core/LibraryModel.h"
 #include "core/ReaderEngine.h"
@@ -58,9 +63,56 @@ private slots:
     {
         QVERIFY(library.isValid());
         qputenv("MOREAD_DATA_DIR", library.path().toUtf8());
+        QCoreApplication::setOrganizationName(QStringLiteral("MoReadTests"));
+        QCoreApplication::setApplicationName(QStringLiteral("FormatIntegration"));
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, library.path());
     }
+    void fixedSpineTransformAndImage()
+    {
+#ifdef MOREAD_HAS_ARCHIVE
+        QImage photo(90, 140, QImage::Format_RGB32);
+        photo.fill(QColor(QStringLiteral("#14712D")));
+        QByteArray png;
+        QBuffer temp(&png);
+        temp.open(QIODevice::WriteOnly);
+        QVERIFY(photo.save(&temp, "PNG"));
+        const auto file = library.filePath(QStringLiteral("plate.epub"));
+        const QMap<QByteArray, QByteArray> files{
+            {"book.opf", "<package><manifest><item id='photo' media-type='image/png' href='first.png'/>"
+                         "<item id='index' media-type='application/xhtml+xml' href='art.xhtml'/></manifest>"
+                         "<spine><itemref idref='photo'/><itemref idref='index' properties='rendition:layout-pre-paginated'/></spine></package>"},
+            {"first.png", png},
+            {"art.xhtml", "<html><head><meta name='viewport' content='width=440,height=250'/></head><body>"
+                          "<div style='position:absolute;left:20px;top:10px;width:120px;height:130px;overflow:hidden;"
+                          "transform-origin:0 0;transform:translate(90px,20px) scale(1.5)'>"
+                          "<img src='first.png' style='width:220px;height:80px;object-fit:cover'/>"
+                          "</div><svg width='160' height='100' viewBox='0 0 320 200' style='position:absolute;left:270px;top:130px'>"
+                          "<g transform='translate(20 15)'><text x='10' y='110' font-size='34'>Bridge</text></g></svg></body></html>"}};
+        QVERIFY(container(file, files, true));
+        try {
+            const auto book = BookLoader::load(file);
+            QVERIFY(book.fixedLayout);
+            QCOMPARE(book.fixedPages.size(), 2);
+            QCOMPARE(book.fixedPages.first().viewport, QSizeF(90, 140));
+            QBuffer buf;
+            buf.setData(printFixedPages(book));
+            QVERIFY(buf.open(QIODevice::ReadOnly));
+            QPdfDocument doc;
+            doc.load(&buf);
+            const auto image = doc.render(1, QSize(440,250));
+            QVERIFY(!image.isNull());
+            QVERIFY(image.pixelColor(120,55).red() < 64);
+            QVERIFY(image.pixelColor(300,55).red() > 220);
+            const auto text = doc.getAllText(1);
+            QCOMPARE(text.text().trimmed(), QStringLiteral("Bridge"));
+            QVERIFY(text.boundingRectangle().left() >= 282 && text.boundingRectangle().left() < 295);
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#else
+        QSKIP("No archive fixture writer");
+#endif
+    }
+
     void nestedEpubStylesAndTypeface()
     {
 #ifndef MOREAD_HAS_ARCHIVE
@@ -479,6 +531,110 @@ private slots:
             QCOMPARE(htmlToPlainText(book.chapters.first().html).trimmed(), QStringLiteral("Paper lanterns"));
         } catch (const BookLoadError &e) { QFAIL(e.what()); }
     }
+    void kfxMultipleVolumesAndImageSymbols()
+    {
+#ifdef MOREAD_HAS_ARCHIVE
+        auto v = [](int n) {
+            QByteArray b(1, char(128 | (n & 127)));
+            while ((n >>= 7) > 0) b.prepend(char(n & 127));
+            return b;
+        };
+        auto ion = [&](int type, QByteArray val) { return QByteArray(1, char(type * 16 + 14)) + v(val.size()) + val; };
+        auto number = [&](int n) { return ion(2, QByteArray(1, char(n))); };
+        auto symbol = [&](int n) { return ion(7, QByteArray(1, char(n))); };
+        auto str = [&](const char *s) { return ion(8, s); };
+        auto object = [&](int n, QByteArray b) { return ion(13, v(n) + b); };
+        auto volume = [&](int type, int id, QByteArray symbols, QByteArray value) {
+            QByteArray header(42, 0);
+            header.replace(0, 4, "CONT");
+            qToLittleEndian<quint32>(id,header.data()+18);
+            qToLittleEndian<quint32>(type,header.data()+22);
+            auto table = object(7, ion(11, symbols));
+            auto info = ion(13, v(413) + number(18) + v(414) + number(24) + v(415) + number(42) + v(416) + number(table.size()));
+            qToLittleEndian<quint32>(42 + table.size() + info.size(), header.data()+6);
+            qToLittleEndian<quint32>(42 + table.size(), header.data()+10);
+            qToLittleEndian<quint32>(info.size(), header.data()+14);
+            QByteArray entity("ENTY\1\0\12\0\0\0", 10);
+            entity += value;
+            qToLittleEndian<quint64>(entity.size(), header.data()+34);
+            return header + table + info + entity;
+        };
+        QByteArray png;
+        QBuffer target(&png);
+        target.open(QIODevice::WriteOnly);
+        QImage image(42, 62, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(&target, "PNG"));
+        auto section = object(141, ion(11, symbol(11)));
+        auto story = object(146, ion(11, object(145, str("Orchard")) + object(175, symbol(11))));
+        auto link = object(165, symbol(11));
+        const auto file = library.filePath(QStringLiteral("orchard.kfx-zip"));
+        QVERIFY(container(file, {
+            {"main.azw", volume(260, 10, str("chapter-one")+str("narrative"), section)},
+            {"book/text.kfx", volume(259, 10, str("narrative")+str("photo"), story)},
+            {"res/layout.res", volume(164, 10, str("photo")+str("orchard.png"), link)},
+            {"res/picture.azw9", volume(417, 10, str("orchard.png"), png)}}, true));
+        try {
+            auto book = BookLoader::load(file);
+            QCOMPARE(book.chapters.size(), 1);
+            QCOMPARE(book.chapters.first().id, QStringLiteral("chapter-one"));
+            QVERIFY(book.chapters.first().html.contains(QStringLiteral("Orchard")));
+            QVERIFY(book.chapters.first().html.contains(QStringLiteral("mread://img/")));
+            QVERIFY(!book.cover.isEmpty());
+            QCOMPARE(book.resources.size(), 1);
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#else
+        QSKIP("No archive fixture writer");
+#endif
+    }
+    void indirectDjvuAndPortableCopy()
+    {
+#ifdef MOREAD_HAS_DJVU
+        const auto source = QStringLiteral(MOREAD_NATIVE_ROOT "/djvulibre-3.5.30.1/doc/lizard2007.djvu");
+        if (!QFileInfo::exists(source)) QSKIP("No DjVuLibre sample");
+        QTemporaryDir parts;
+        QVERIFY(parts.isValid());
+        const auto index = parts.filePath(QStringLiteral("index.djvu"));
+        auto *ctx = ddjvu_context_create("MoRead fixture");
+        QVERIFY(ctx);
+        const auto dropContext = qScopeGuard([&] { ddjvu_context_release(ctx); });
+        auto *doc = ddjvu_document_create_by_filename_utf8(ctx, source.toUtf8().constData(), 0);
+        QVERIFY(doc);
+        const auto dropDoc = qScopeGuard([&] { ddjvu_document_release(doc); });
+        auto wait = [&](auto ready) {
+            QElapsedTimer clock;
+            clock.start();
+            while (!ready()) {
+                while (ddjvu_message_peek(ctx)) ddjvu_message_pop(ctx);
+                if (clock.elapsed() > 12000) return false;
+                QThread::msleep(4);
+            }
+            return true;
+        };
+        QVERIFY(wait([&] { return ddjvu_document_decoding_done(doc); }));
+        const auto output = "-indirect=" + index.toUtf8();
+        const char *args[] = {output.constData()};
+        auto *save = ddjvu_document_save(doc, nullptr, 1, args);
+        QVERIFY(save);
+        const auto dropJob = qScopeGuard([&] { ddjvu_job_release(save); });
+        QVERIFY(wait([&] { return ddjvu_job_done(save); }));
+        QVERIFY(!ddjvu_job_error(save));
+        try {
+            const auto book = BookLoader::load(index);
+            QVERIFY(book.copyForLibrary && book.rasterSize);
+            const int last = book.comicPages.size() - 1;
+            QVERIFY(last > 0 && !book.rasterSize(last).isEmpty());
+            const auto file = library.filePath(QStringLiteral("portable.djvu"));
+            QVERIFY(book.copyForLibrary(file));
+            auto merged = BookLoader::load(file);
+            QVERIFY(!merged.copyForLibrary);
+            QCOMPARE(merged.comicPages.size(), book.comicPages.size());
+            QVERIFY(!merged.previewPage(last, 180).isNull());
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#else
+        QSKIP("No DjVuLibre");
+#endif
+    }
     void djvuRaster()
     {
 #ifdef MOREAD_HAS_DJVU
@@ -543,6 +699,82 @@ private slots:
         QSKIP("No Windows CHM example");
 #endif
     }
+    void comicDialogueAndEpubIllustration()
+    {
+#if defined(MOREAD_HAS_ARCHIVE) && defined(MOREAD_HAS_OCR)
+        auto panel = [](const QString &words) {
+            QImage page(1000, 480, QImage::Format_RGB32);
+            page.fill(Qt::white);
+            QPainter p(&page);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(Qt::black, 3));
+            p.drawRoundedRect(45, 60, 910, 340, 120, 120);
+            QFont face(QStringLiteral("Arial"));
+            face.setPixelSize(54);
+            p.setFont(face);
+            p.drawText(page.rect(), Qt::AlignCenter, words);
+            p.end();
+            QByteArray png;
+            QBuffer image(&png);
+            image.open(QIODevice::WriteOnly);
+            page.save(&image, "PNG");
+            return png;
+        };
+        const auto cb = library.filePath(QStringLiteral("sail.cb7"));
+        const auto epub = library.filePath(QStringLiteral("guide.epub"));
+        QVERIFY(container(cb, {{"02.bin", panel(QStringLiteral("Follow the lighthouse!"))},
+            {"01.jpeg", "bad page"}, {"ComicInfo.xml", "<ComicInfo><Title>Voyage</Title><Pages>"
+            "<Page Image='1' Type='FrontCover' Bookmark='Harbour'/></Pages></ComicInfo>"}}, false));
+        QVERIFY(container(epub, {{"article.opf", "<package><manifest><item id='a' href='chapter.xhtml' media-type='application/xhtml+xml'/>"
+              "</manifest><spine><itemref idref='a'/></spine></package>"},
+            {"chapter.xhtml", "<html><body><p>A diagram from the manual.</p><img src='map.png'/></body></html>"},
+            {"map.png", panel(QStringLiteral("The blue glacier melts each summer"))}}, true));
+        LibraryModel shelf;
+        QVERIFY(shelf.setPreference(QStringLiteral("ocrAuto"), true));
+        QVERIFY(shelf.setPreference(QStringLiteral("ocrEnglish"), true));
+        auto comic = shelf.importFiles({cb}).value(QStringLiteral("firstId")).toString();
+        auto guide = shelf.importFiles({epub}).value(QStringLiteral("firstId")).toString();
+        QVERIFY(!comic.isEmpty() && !guide.isEmpty());
+        ReaderEngine left(&shelf), right(&shelf);
+        left.setViewSize(1000, 680);
+        right.setViewSize(560, 670);
+        QVERIFY(left.openBook(comic));
+        QCOMPARE(left.totalPages(), 2);
+        QCOMPARE(left.m_book->toc.first().fixedPage, 1);
+        left.goToPage(1);
+        QVERIFY(right.openBook(guide));
+        QTRY_VERIFY_WITH_TIMEOUT(left.ocrHere() && right.ocrHere(), 30000);
+        const auto clue = QStringLiteral("lighthouse");
+        const auto text = left.recognizedText();
+        int start = text.indexOf(clue, 0, Qt::CaseInsensitive);
+        QVERIFY2(start >= 0, qPrintable(text));
+        const auto rects = left.pageWords(1).regions(start, start + clue.size());
+        QVERIFY(!rects.isEmpty());
+        const auto map = left.pageNormToTarget(1, left.fixedPageTargetAt(1));
+        const auto first = rects.first().boundingRect(), last = rects.last().boundingRect();
+        const auto a = map.map(QPointF(first.left() + .00005, first.center().y()));
+        const auto b = map.map(QPointF(last.right() - .00005, last.center().y()));
+        QVERIFY(left.beginSelection(a.x(), a.y(), false));
+        left.updateSelection(b.x(), b.y());
+        left.finishSelection();
+        QCOMPARE(left.selectedText().toLower(), clue);
+        const auto ice = QStringLiteral("glacier");
+        QVERIFY2(right.recognizedText().contains(ice, Qt::CaseInsensitive), qPrintable(right.recognizedText()));
+        QSignalSpy popup(&right, &ReaderEngine::ocrPreview);
+        right.setSearchQuery(ice);
+        QTRY_COMPARE(right.searchCount(), 1);
+        right.goToSearchResult(0);
+        QVERIFY(!popup.isEmpty() && popup.last().at(0).toString().contains(ice, Qt::CaseInsensitive));
+        QVERIFY(!shelf.searchLibrary(ice).isEmpty());
+        QVERIFY(!shelf.searchLibrary(clue).isEmpty());
+        right.closeBook();
+        QVERIFY(shelf.removeBook(guide));
+        QVERIFY(shelf.searchLibrary(ice).isEmpty());
+        QCOMPARE(left.ocrCount(), 1);
+#else
+        QSKIP("OCR and test archive writer required");
+#endif
+    }
     void sevenZipAndComicInfo()
     {
 #ifdef MOREAD_HAS_ARCHIVE
@@ -582,9 +814,11 @@ private slots:
         QVERIFY(container(path, files, true));
         try {
             const auto book = BookLoader::load(path);
-            QVERIFY(book.fixedLayout && !book.isPdf && !book.fixedDocumentFile.isEmpty());
+            QVERIFY(book.fixedLayout && !book.isPdf && book.imagePage && book.wordPage && book.rasterSize);
             QCOMPARE(book.pdfPageCount, 1);
-            const QImage img = QImage::fromData(book.cover);
+            QCOMPARE(book.rasterSize(0), QSizeF(180, 120));
+            const QImage img = book.previewPage(0, 300);
+            QCOMPARE(img.width(), 300);
             QVERIFY(!img.isNull());
             const auto center = img.pixelColor(img.width() / 2, img.height() / 2);
             QVERIFY(center.red() > 180 && center.blue() < 60);

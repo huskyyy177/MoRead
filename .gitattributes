@@ -6,6 +6,9 @@
 *.mobi binary
 *.docx binary
 *.cbz binary
+*.cbr binary
+*.djvu binary
+*.ttf binary
 *.pdf binary
 *.png binary
 *.ico binary

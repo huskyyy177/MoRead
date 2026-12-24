@@ -1,5 +1,9 @@
 #include "ReaderEngine.h"
 #include "PdfWorkspace.h"
+#include "PdfStudio.h"
+#include "PdfSignature.h"
+#include "OcrService.h"
+#include "OcrEngine.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -143,6 +147,46 @@ void ReaderEngine::stopPdfRender(bool beforeSave)
     }
 }
 
+QObject *ReaderEngine::pdfStudio() const { return m_studio; }
+
+bool ReaderEngine::openPdfStudio(bool trusted)
+{
+    if (!m_nativePdf || !m_pdf || !m_studio->available()) return false;
+    const auto info = m_nativePdf->properties();
+    if (m_nativePdf->hasEdits()) {
+        emit notice(QStringLiteral("请先保存待写入的表单内容，再打开编辑器。"));
+        return false;
+    }
+    if (!info.value(trusted ? QStringLiteral("canFill") : QStringLiteral("canEdit")).toBool()
+        || !m_nativePdf->sourceUnchanged() || !info.value(QStringLiteral("incremental")).toBool()) {
+        emit notice(QStringLiteral("此文件限制操作、需要修复或已在外部变更。"));
+        return false;
+    }
+    m_studio->start(m_pdfPath, m_pdf->password(), m_pdf->pageCount(), currentPage(), trusted);
+    return true;
+}
+
+QVariantMap ReaderEngine::verifyPdfSignature(int page, int number) const
+{
+    if (!m_pdf || !m_nativePdf || !m_nativePdf->sourceUnchanged())
+        return {{QStringLiteral("detail"), QStringLiteral("原件发生变化，请重新打开后再验证")}};
+    return PdfSignature::inspect(m_pdfPath, m_pdf->password(), page, number);
+}
+
+QString ReaderEngine::signPdf(const QString &destination, int page, int number, const QString &reason,
+                              const QString &location, const QString &position)
+{
+    if (!m_pdf || !m_nativePdf || !m_nativePdf->sourceUnchanged() || m_nativePdf->hasEdits()
+        || m_nativePdf->properties().value(QStringLiteral("signed")).toBool())
+        return QStringLiteral("请先保存表单，确认原件未被更改且尚未签署");
+    const auto path = pdfCopyName(m_pdfPath, destination);
+    if (path.isEmpty()) return QStringLiteral("请选择独立的签署副本路径");
+    const auto message = PdfSignature::sign(m_pdfPath, m_pdf->password(), m_pdf->pageCount(), path, page,
+                                            number, reason, location, position);
+    if (message.isEmpty() && m_library) emit m_library->fileCreated(QStringLiteral("已签署 PDF 副本"), path);
+    return message;
+}
+
 QVariantMap ReaderEngine::pdfInfo() const
 {
     QVariantMap info = m_nativePdf ? m_nativePdf->properties() : QVariantMap();
@@ -151,12 +195,20 @@ QVariantMap ReaderEngine::pdfInfo() const
     info.insert(QStringLiteral("error"), m_pdfOpenError);
     if (m_nativePdf) {
         const auto &name = QFileInfo(m_pdfPath).completeBaseName();
+        info.insert(QStringLiteral("certificates"), PdfSignature::available());
+        info.insert(QStringLiteral("suggestedSigned"), QUrl::fromLocalFile(
+            QDir(LibraryStore::exportDir()).filePath(name + QStringLiteral("-已签署.pdf"))));
+        info.insert(QStringLiteral("suggestedEdit"), QUrl::fromLocalFile(
+            QDir(LibraryStore::exportDir()).filePath(name + QStringLiteral("-编辑.pdf"))));
+        info.insert(QStringLiteral("suggestedOcr"), QUrl::fromLocalFile(
+              QDir(LibraryStore::exportDir()).filePath(name + QStringLiteral("-可搜索.pdf"))));
         info.insert(QStringLiteral("suggestedCopy"), QUrl::fromLocalFile(
             QDir(LibraryStore::exportDir()).filePath(name + QStringLiteral("-批注.pdf"))));
     }
     return info;
 }
 
+QVariantList ReaderEngine::pdfAssociations() const { return m_nativePdf ? m_nativePdf->associatedObjects() : QVariantList(); }
 QVariantList ReaderEngine::embeddedNotes() const { return m_nativePdf ? m_nativePdf->annotations() : QVariantList(); }
 QVariantList ReaderEngine::pdfFields() const { return m_nativePdf ? m_nativePdf->fields() : QVariantList(); }
 QVariantList ReaderEngine::pdfLayers() const { return m_nativePdf ? m_nativePdf->layers() : QVariantList(); }
@@ -230,6 +282,16 @@ void ReaderEngine::locatePdfItem(int page, const QRectF &rect)
 
 QString ReaderEngine::savePdf(const QString &path, bool replaceCurrent)
 {
+    return writePdf(path, replaceCurrent, false);
+}
+
+QString ReaderEngine::saveSearchablePdf(const QString &path)
+{
+    return writePdf(path, false, true);
+}
+
+QString ReaderEngine::writePdf(const QString &path, bool replaceCurrent, bool withText)
+{
     const auto fail = [this](const QString &message) {
         emit notice(message);
         return QString();
@@ -264,7 +326,18 @@ QString ReaderEngine::savePdf(const QString &path, bool replaceCurrent)
     QList<AnnotationRecord> localNotes;
     if (!LibraryStore::loadAnnotations(m_bookId, localNotes))
         return fail(QStringLiteral("无法读取书库中的本地标注，已停止保存"));
-    if (!m_nativePdf->writeCopy(stagingPath, localNotes, &error))
+    QSet<int> embed;
+    if (withText) {
+        if (replaceCurrent || !ocrSupported() || info.value(QStringLiteral("signed")).toBool()
+            || !info.value(QStringLiteral("canEdit")).toBool())
+            return fail(QStringLiteral("当前 PDF 不允许添加文字层"));
+        for (int page : std::as_const(m_ocrPages)) {
+            if (page >= 0 && page < m_totalPages && OcrEngine::needsRecognition(m_pdf->getAllText(page).text()))
+                embed.insert(page);
+        }
+        if (embed.isEmpty()) return fail(QStringLiteral("没有已识别的扫描页，已跳过带原生正文的页面"));
+    }
+    if (!m_nativePdf->writeCopy(stagingPath, localNotes, &error, embed, m_ocrStamp))
         return fail(QStringLiteral("未保存 · ") + error);
     const auto password = m_pdf->password();
     // Reject incomplete output before touching the destination.
@@ -273,6 +346,10 @@ QString ReaderEngine::savePdf(const QString &path, bool replaceCurrent)
         if (!password.isEmpty()) check.setPassword(password);
         if (check.load(stagingPath) != QPdfDocument::Error::None || check.pageCount() != m_totalPages)
             return fail(QStringLiteral("新 PDF 无法完整打开，原文件已保留"));
+        for (int page : std::as_const(embed)) {
+            if (check.getAllText(page).text().trimmed().isEmpty())
+                return fail(QStringLiteral("第 %1 页的文字层无法读取，已保留原件").arg(page+1));
+        }
     }
     QFile input(stagingPath);
     QSaveFile output(dest);
@@ -292,6 +369,7 @@ QString ReaderEngine::savePdf(const QString &path, bool replaceCurrent)
     const auto layers = m_nativePdf->layers();
     const bool pending = m_nativePdf->hasEdits();
     if (replaceCurrent) {
+        m_library->ocrService()->releaseBooks({m_bookId});
         stopPdfRender(true);
         m_pdfScan.stop();
         m_pdfLinks.reset();
@@ -301,12 +379,21 @@ QString ReaderEngine::savePdf(const QString &path, bool replaceCurrent)
     }
     const bool saved = output.commit();
     if (replaceCurrent) {
+        // A review-only incremental update keeps page geometry unchanged.
+        // Keep its OCR coordinates and search rows usable across reopen.
+        if (saved && !m_ocrStamp.isEmpty()) {
+            const auto revision = LibraryStore::ocrRevision(source);
+            if (!LibraryStore::retagOcrAfterReview(m_bookId, m_ocrStamp, revision))
+                emit notice(QStringLiteral("已保存 PDF，识别缓存未能更新"));
+        }
         if (saved && !m_library->updatePdfFile(m_bookId, source))
             emit notice(QStringLiteral("PDF 已写入，书库文件信息未刷新"));
         if (!loadFixedPdf(source, password)) {
             emit presentationChanged();
             return fail(saved ? QStringLiteral("已保存，请重新打开 PDF") : QStringLiteral("未保存，请重新打开文档"));
         }
+        // OCR eligibility depends on the permissions of the reopened PDF.
+        loadOcr();
         if (m_nativePdf) {
             for (int i = 0; i < layers.size(); ++i)
                 m_nativePdf->setLayer(i, layers.at(i).toMap().value(QStringLiteral("enabled")).toBool());
@@ -326,7 +413,8 @@ QString ReaderEngine::savePdf(const QString &path, bool replaceCurrent)
     }
     emit pdfToolsChanged();
     if (!saved) return fail(QStringLiteral("未能替换 PDF，原文件未变更 · ") + output.errorString());
-    emit m_library->fileCreated(replaceCurrent ? QStringLiteral("已写回 PDF") : QStringLiteral("已保存 PDF 副本"), dest);
+    emit m_library->fileCreated(withText ? QStringLiteral("已保存可搜索 PDF · %1 页文字层").arg(embed.size())
+                                   : replaceCurrent ? QStringLiteral("已写回 PDF") : QStringLiteral("已保存 PDF 副本"), dest);
     return dest;
 }
 } // namespace mread

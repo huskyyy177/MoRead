@@ -1,85 +1,67 @@
-墨阅 MoRead 1.2.0 | 功能专项记录
-
+墨阅 MoRead 1.3.0 功能专项记录
 Windows 11 x64 · MSVC 2022 · Qt 6.8.3 · Release
-2026-12-24
+2026-12-24 至 2026-12-25
 
-按阶段记录的独立用例共 48 项，均有通过记录。每项只计一次，未统计
-initTestCase、cleanupTestCase 或上一版结果。界面用例使用 Qt 离屏平台
-及软件场景图。以下列出源码文件和可检索的方法名，便于定位覆盖范围。
+记录按不同场景整理。Qt 界面使用隔离书库、离屏平台和软件绘制。以下结果覆盖已执行的专项场景，
+不代表全套回归、全部文件格式、所有证书或所有机器均通过。
 
-阅读交互和工作区 | 8 项 | tests/test_desktop.cpp
-放大后拖选与平移、分屏和对照点、键盘标注、扩展、图块与手绘、无文字层区域选择
-  DesktopTests::bilingualPositionsAndScroll
-  DesktopTests::directSelectionAndPointerModes
-  DesktopTests::imageOnlyAtHighZoom
-  DesktopTests::keyboardTextAndAnnotation
-  DesktopTests::localCommandsAndTemplates
-  DesktopTests::pdfRangeFromPlainText
-  DesktopTests::tabSessionsAndSplitActivation
-  DesktopTests::tileCompositionAndInk
+一、扫描文档与搜索
 
-PDF | 6 项 | tests/test_pdf.cpp
-旋转图块与图层、批注写回和移除、表单、第三方批注摘录、已有批注保护和异步渲染
-  PdfTests::atomicSaveEditAndRemove
-  PdfTests::directFieldAndEmbeddedExcerpt
-  PdfTests::formPanelAndCloseGuard
-  PdfTests::layersAndRotatedTile
-  PdfTests::orphanReviewAndQueuedRaster
-  PdfTests::portableReviewAndForm
+  · tests/test_ocr.cpp
+    printedBilingualPage 识别中英混排的标题和段落，检查英文词框及坐标到光标的映射。
+    scannedTextbookToShelfAndAnnotation 将无字扫描页和原生正文放在同一文件中，检查选字、
+    复制、离线释义、全文检索和标准高亮坐标。清除识别记录后原生正文仍可检索。
+    libraryScanIncludesImageOnlyDjvu 在纯图片 DjVu 中识别「森林」和 river，并从书库跳回原页。
+    printedFolioOverScannedParagraph 页码 Page 4 of 28 不再遮蔽扫描正文。完整读出两行英文，
+    选取 the northern slopes，写回下划线，当前视图和全库搜索保留结果。
+    searchableCopyKeepsNativeTextAndImages 检查新副本里的中英文、坐标和原始图像，
+    并确认混合文档中原有的文字页没有被覆盖或重复写入。
+  · 竖排印刷样页的三列汉字顺序与字框正确。用例后续选择曾误把页码作为视图偏移，已改正。
+    另一个写回场景曾在重新打开 PDF 之前载入 OCR，导致当前窗口文字层丢失，已修复。
+    独立的三页海岸样书在第二页高亮 Wetlands，写回后停留在原页，仍可查词和检索。
+  · 另用两页带裁剪框的文档，其中一页旋转 90°。pypdf 可读到导出正文，并保留原便笺的
+    作者、日期、名称、内容和链接动作。MuPDF 逐页渲染与原扫描图像一致，词框位置符合预期。
+  · tests/test_formats.cpp 的 comicDialogueAndEpubIllustration 覆盖 CB7 选中 lighthouse、
+    EPUB 插图 glacier 的命中与跳转。另用 RAR 漫画 Estuary.cbr 读取中英对白并查词 island。
+    删除本书 OCR 后，另一本书的检索项保留。局部框选识别只给预览。
 
-排版 | 9 项 | tests/test_typography.cpp
-原文映射、公式和代码、注音、双向竖排、固定版式、样式规则、流式文本和分页
-  TypographyTests::illustratedFixedPage
-  TypographyTests::leftOriginIllustrations
-  TypographyTests::nativeMathAndCode
-  TypographyTests::onDemandNavigationAndReflow
-  TypographyTests::positionedPageWithSearchableText
-  TypographyTests::rubyVerticalSelectionAndMathML
-  TypographyTests::scopedPublisherStyles
-  TypographyTests::sourceCaretAndObjectBoundaries
-  TypographyTests::streamingBoundaries
+二、词典、翻译与界面
 
-图书与版式 | 14 项 | tests/test_formats.cpp
-漫画、Kindle 片段、DjVu 图像和文字、CHM、XPS、表格、DOCX、长章与双页交界、EPUB 样式和字体
-  FormatTests::djvuEmbeddedWords
-  FormatTests::djvuRaster
-  FormatTests::dualFlowBoundary
-  FormatTests::helpBookContents
-  FormatTests::huffAndReconstructedParts
-  FormatTests::interleavedCellsAndSelections
-  FormatTests::kfxSectionAndTextReference
-  FormatTests::longChapterPositions
-  FormatTests::mangaAndVerticalStrip
-  FormatTests::nestedEpubStylesAndTypeface
-  FormatTests::reconnectIllustrationsAndSharedKeys
-  FormatTests::sevenZipAndComicInfo
-  FormatTests::wordTableAndReview
-  FormatTests::xpsFixedCanvas
+  · tests/test_study.cpp 的词典、偏好保存、分屏联动、网络返回解析和本机 HTTP 场景通过。
+    检查过带引号、断词、变形、中文反查、词典优先级以及未命中提示。
+  · 在应用内用 OPUS-MT 完成本地双向翻译，含从扫描件上选取的英文。LibreTranslate 的 POST
+    请求和返回用本机模拟接口核对。当前网络下 Google 出现重定向或限流，MyMemory 返回 429。
+    自动切换后的本机翻译正常。未取得两个公共服务在当前网络下的正常译文。
+  · 实际查看了展开及图标式书架、查词及翻译、缓存、OCR、PDF 回复列表、对象编辑器、
+    820 × 480 识别面板和分屏。已修复分屏收起抽屉时软件绘制残影。
 
-离线词典、笔记和引用 | 4 项 | tests/test_study.cpp
-词典替换、StarDict 压缩数据及别名、引用导出、笔记定位与筛选
-  StudyTests::citationsAndFiltering
-  StudyTests::compressedLexiconAndAliases
-  StudyTests::notesAndJump
-  StudyTests::offlineLookupAndReplacement
+三、PDF 工具
 
-目录、同步、索引与检查更新 | 7 项 | tests/test_exchange.cpp
-OPDS 解析、相对路径、冲突合并、本机模拟请求、后台索引、正式版比较与下载链接
-  ExchangeTests::catalogsAndPaths
-  ExchangeTests::indexStagingAndLatestQuery
-  ExchangeTests::mergeNoteVersions
-  ExchangeTests::previewAndLocalPull
-  ExchangeTests::redirectedCatalogAndWriteConflict
-  ExchangeTests::releaseFallbackAndUnpublishedVersions
-  ExchangeTests::stableReleaseAndWindowsAttachment
+  · tests/test_pdf.cpp 的 interopStampThreadAndForms 读取独立工具生成的六条批注、两项关联对象
+    及四个表单。核对印章及其外观、两级回复、弹窗、附件与手写，填写字段后保留原记录。
+    另通过 pypdf 查看导出的多选字段、复选框及批注关系。
+  · 原件保护、撤销重做、编辑后外观保持、表单再次填写、旋转图块和图层、未保存提示、
+    标准批注新增、修改、移除及界面选中对象均有专项覆盖。PDFium 可能重建某些批注，
+    已加入独立的原始字典和资源恢复步骤。restoreAndFillEditedPdf 覆盖编辑后的复查。
+  · interactiveXfaAndDocumentActions 用本项目生成的测试文档执行表单计算，得到 87。
+    XFA 测试写入会员字段，另用 pypdf 确认数据。未执行不可信外部文档的脚本。
+  · Windows 数字签名组件已编译，未使用真实个人证书签署或执行签名验证。
 
-范围与边界
+四、其他格式与范围
 
-这是开发过程中针对不同改动的分阶段记录，未在最终构建上重跑全部套件。
-修正过键盘提交被拦截、固定页 SVG 显示为空、双页交界拖选漏字等问题，
-相应失败项修复后通过。软件场景图结果不能证明各种显卡与驱动都兼容。
+  · tests/test_formats.cpp 覆盖多容器 KFX、Kindle 资源、固定 EPUB 变换和图片页、
+    XPS 原生画布、分离式 DjVu 和复制导入、7z 与 ComicInfo。普通漫画和原生解码可用。
+    加密漫画未实测。没有宣称完整支持 Kindle 专有排版或动态 EPUB 脚本。
+  · tests/test_typography.cpp 另以嵌套标题与 CSS 背景场景检查固定排版的字体和定位。
+    tests/test_exchange.cpp 的目录和同步场景使用本机模拟服务。
+  · 开发期间部分早期用例暴露了 EPUB 封面计入正文、HTML 样式断言依赖标签写法、小窗控件
+    可见性、脚注翻页、图块取帧及分屏进度相互影响等问题，均已调整。以新场景核查了窄窗布局、
+    300% 平移分界和分屏显示。未整套复跑或做长期压力、Linux、macOS 和实物证书测试。
 
-文件样例只覆盖上述用例。未全面覆盖商用 KFX、纯 KF8 书籍、不同版本的
-RAR 漫画、复杂出版物或所有第三方 PDF 阅读器。同步使用本机模拟服务，
-未向真实服务器上传图书或个人记录。没有 Linux、macOS 的实机结果。
-未进行压力、长时间稳定性或大规模性能测试。本记录不提供覆盖率或速度结论。
+五、Windows 绿色版
+
+  从发行目录启动 1.3.0，进程环境不包含 Qt 安装路径、开发用插件目录或 Python。
+  使用空白书库，仅开启导入时整本识别，读出 Autumn Migration 和中文正文。
+  书库可检索 autumn，词典返回 migration 释义，本机翻译返回中文。
+  导出了可搜索 PDF，随后启动 PDFium 独立进程并枚举出原始页图像对象。
+  此场景使用本机构建的未压缩发行目录，未覆盖其他 Windows 机器或旧处理器。

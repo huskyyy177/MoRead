@@ -1,4 +1,5 @@
 #include "../core/BookLoader.h"
+#include "PublicationStyles.h"
 #include "../core/HtmlConverter.h"
 #include "../core/TextUtils.h"
 
@@ -12,6 +13,53 @@
 #endif
 
 namespace mread {
+#ifdef MOREAD_HAS_MOBI
+namespace {
+// Reconstructed KF8 filenames are local to this book. Some publishers
+// leave references in CSS and SVG using Kindle's base-32 URI syntax.
+struct KindleAssets {
+    QHash<QString, const MOBIPart *> entries;
+    QHash<quint64, QString> resources, flows;
+
+    qint64 entrySize(const QString &path) const
+    {
+        const auto *part = entries.value(QFileInfo(path).fileName().toLower());
+        return part && part->data && part->size <= (64u << 20) ? qint64(part->size) : -1;
+    }
+    QString resolve(const QString &text) const
+    {
+        static const QRegularExpression refs(QStringLiteral(
+            R"re(\bkindle:(embed|flow):([0-9a-v]{1,10})(?:\?[^"'\s()<>{}]+)?)re"), QRegularExpression::CaseInsensitiveOption);
+        auto matches = refs.globalMatch(text);
+        QString out;
+        qsizetype offset = 0;
+        while (matches.hasNext()) {
+            const auto m = matches.next();
+            bool ok = false;
+            const auto id = m.captured(2).toULongLong(&ok, 32);
+            if (!ok) continue;
+            const auto path = m.captured(1).compare(QStringLiteral("flow"), Qt::CaseInsensitive) == 0
+                ? flows.value(id) : id ? resources.value(id - 1) : QString();
+            if (path.isEmpty()) continue;
+            out += QStringView(text).mid(offset, m.capturedStart() - offset);
+            out += path;
+            offset = m.capturedEnd();
+        }
+        if (!offset) return text;
+        out += QStringView(text).mid(offset);
+        return out;
+    }
+    QByteArray read(const QString &path) const
+    {
+        const auto size = entrySize(path);
+        if (size <= 0) return {};
+        const auto *p = entries.value(QFileInfo(path).fileName().toLower());
+        const QByteArray data(reinterpret_cast<const char *>(p->data), size);
+        return p->type == T_CSS ? resolve(decodeText(data)).toUtf8() : data;
+    }
+};
+} // namespace
+#endif
 BookData parseKindleParts(const QString &path)
 {
 #ifndef MOREAD_HAS_MOBI
@@ -60,7 +108,11 @@ BookData parseKindleParts(const QString &path)
     if (book.author.isEmpty()) book.author = QStringLiteral("佚名");
 
     ResourcePool pool(book);
-    QHash<QString, QString> images, styles;
+    QHash<QString, QString> images;
+    KindleAssets assets;
+    const auto *cover = mobi_get_exthrecord_by_tag(data.get(), EXTH_COVEROFFSET);
+    const auto coverId = cover && cover->data && cover->size > 0 && cover->size <= 4
+        ? mobi_decode_exthvalue(static_cast<const unsigned char *>(cover->data), cover->size) : UINT32_MAX;
     auto partName = [](const QString &prefix, const MOBIPart *p) {
         const auto type = mobi_get_filemeta_by_type(p->type);
         return prefix + QStringLiteral("%1.").arg(qulonglong(p->uid), 5, 10, QLatin1Char('0')) + QString::fromLatin1(type.extension);
@@ -70,25 +122,33 @@ BookData parseKindleParts(const QString &path)
         return QByteArray(reinterpret_cast<const char *>(p->data), qsizetype(p->size));
     };
     const auto addResource = [&](const QString &prefix, const MOBIPart *p) {
-        if (p->type == T_CSS) {
-            styles.insert(partName(prefix, p), QString::fromUtf8(bytes(p)));
+        const auto key = partName(prefix, p).toLower();
+        const bool resource = prefix == u"resource";
+        (resource ? assets.resources : assets.flows).insert(p->uid, key);
+        if (p->type == T_CSS || p->type == T_OTF || p->type == T_TTF) {
+            assets.entries.insert(key, p);
         } else if (p->type == T_SVG || (p->type >= T_JPG && p->type <= T_BMP)) {
             const QByteArray img = bytes(p);
             const auto url = pool.addImage(img);
             if (url.isEmpty()) return;
-            if (book.cover.isEmpty()) book.cover = ResourcePool::normalizeImage(img, 1400);
-            images.insert(partName(prefix, p), url);
+            if (book.cover.isEmpty() || (resource && p->uid == coverId)) {
+                const auto candidate = ResourcePool::normalizeImage(img, 1400);
+                if (!candidate.isEmpty()) book.cover = candidate;
+            }
+            images.insert(key, url);
         }
     };
     for (auto *p = parts->resources; p; p = p->next) addResource(QStringLiteral("resource"), p);
     for (auto *p = parts->flow; p; p = p->next) addResource(QStringLiteral("flow"), p);
+    PublicationStyles styles(assets, book);
     HtmlConvertOptions options;
-    options.styleResolver = [&](const QString &key) { return styles.value(key); };
-    options.imageResolver = [&](const QString &key) { return images.value(key); };
+    options.styleResolver = [&](const QString &key) { return styles.file(key); };
+    options.inlineStyles = [&](const QString &css, const QString &base) { return styles.expand(css, base); };
+    options.imageResolver = [&](const QString &key) { return images.value(QFileInfo(key).fileName().toLower()); };
     options.imageBytesSink = [&](const QByteArray &v) { return pool.addImage(v); };
     const QRegularExpression pageBreak(QStringLiteral("<mbp:pagebreak\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
     for (auto *p = parts->markup; p; p = p->next) {
-        auto body = QString::fromUtf8(bytes(p));
+        auto body = assets.resolve(QString::fromUtf8(bytes(p)));
         if (body.trimmed().isEmpty()) continue;
         body.replace(pageBreak, QStringLiteral("<hr/>"));
         body.remove(QChar::Null);

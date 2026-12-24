@@ -278,7 +278,8 @@ private slots:
         click(QStringLiteral("marginToggle"));
         QVERIFY(!visual(QStringLiteral("thumbnailList")));
         reader->lookupText(QStringLiteral("offline"));
-        QTest::qWait(50);
+        QTRY_VERIFY(visual(QStringLiteral("lookupInput")));
+        click(QStringLiteral("marginPageTab"));
         auto *sketch = visual(QStringLiteral("marginSketch"));
         QVERIFY(sketch);
         const auto box = sketch->mapRectToScene(sketch->boundingRect());

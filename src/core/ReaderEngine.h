@@ -36,6 +36,8 @@ namespace mread {
 
 class BookTextDocument;
 class PdfWorkspace;
+class PdfStudio;
+class TranslationClient;
 struct ThemeSpec;
 
 class ReaderEngine : public QObject
@@ -44,10 +46,15 @@ class ReaderEngine : public QObject
     Q_PROPERTY(QString bookId READ bookId NOTIFY bookChanged)
     Q_PROPERTY(bool hasBook READ hasBook NOTIFY bookChanged)
     Q_PROPERTY(bool isPdf READ isPdf NOTIFY bookChanged)
-    Q_PROPERTY(bool hasFixedText READ hasFixedText NOTIFY bookChanged)
+    Q_PROPERTY(bool hasFixedText READ hasFixedText NOTIFY ocrChanged)
+    Q_PROPERTY(bool ocrSupported READ ocrSupported NOTIFY ocrChanged)
+    Q_PROPERTY(bool ocrHere READ ocrHere NOTIFY ocrChanged)
+    Q_PROPERTY(int ocrCount READ ocrCount NOTIFY ocrChanged)
     Q_PROPERTY(bool comic READ comic NOTIFY bookChanged)
     Q_PROPERTY(bool stripMode READ stripMode WRITE setStripMode NOTIFY viewChanged)
     Q_PROPERTY(bool rightToLeftPages READ rightToLeftPages WRITE setRightToLeftPages NOTIFY viewChanged)
+    Q_PROPERTY(QVariantList pdfAssociations READ pdfAssociations NOTIFY pdfToolsChanged)
+    Q_PROPERTY(QObject *pdfStudio READ pdfStudio CONSTANT)
     Q_PROPERTY(QVariantMap pdfInfo READ pdfInfo NOTIFY pdfToolsChanged)
     Q_PROPERTY(QVariantList embeddedNotes READ embeddedNotes NOTIFY pdfToolsChanged)
     Q_PROPERTY(QVariantList pdfFields READ pdfFields NOTIFY pdfToolsChanged)
@@ -119,6 +126,8 @@ class ReaderEngine : public QObject
     Q_PROPERTY(bool focusMode READ focusMode WRITE setFocusMode NOTIFY viewChanged)
     Q_PROPERTY(QVariantList customFonts READ customFonts NOTIFY fontsChanged)
     Q_PROPERTY(QVariantList shortcutList READ shortcutList NOTIFY shortcutsChanged)
+    Q_PROPERTY(bool lookupSuccess READ lookupSuccess NOTIFY lookupChanged)
+    Q_PROPERTY(QString lookupStatus READ lookupStatus NOTIFY lookupChanged)
     Q_PROPERTY(QString lookupQuery READ lookupQuery NOTIFY lookupChanged)
     Q_PROPERTY(QString lookupResult READ lookupResult NOTIFY lookupChanged)
     Q_PROPERTY(bool lookupLoading READ lookupLoading NOTIFY lookupChanged)
@@ -138,7 +147,15 @@ class ReaderEngine : public QObject
 public:
     explicit ReaderEngine(LibraryModel *library, QObject *parent = nullptr);
     ~ReaderEngine() override;
-    bool hasFixedText() const { return isPdf() || (m_book && (m_book->wordPage || !m_book->fixedPages.isEmpty() || !m_book->fixedDocumentFile.isEmpty())); }
+    bool hasFixedText() const { return isPdf() || (m_book && (m_book->wordPage || !m_book->fixedPages.isEmpty()
+                                                    || (m_book->fixedLayout && !m_ocrPages.isEmpty()))); }
+    bool ocrSupported() const;
+    bool ocrHere() const;
+    int ocrCount() const { return m_ocrPages.size(); }
+    Q_INVOKABLE bool recognizePage(bool replace = false);
+    Q_INVOKABLE bool recognizeBook();
+    Q_INVOKABLE bool recognizeSelection();
+    Q_INVOKABLE QString recognizedText() const;
     bool isPdf() const { return m_book && m_book->isPdf; }
     Q_INVOKABLE ReaderEngine *createSession(QObject *owner);
     Q_INVOKABLE void releasePageCache();
@@ -230,6 +247,8 @@ public:
     bool focusMode() const { return m_focusMode; }
     QVariantList customFonts() const;
     QVariantList shortcutList() const;
+    bool lookupSuccess() const { return m_lookupSuccess; }
+    QString lookupStatus() const { return m_lookupStatus; }
     QString lookupQuery() const { return m_lookupQuery; }
     QString lookupResult() const { return m_lookupResult; }
     bool lookupLoading() const { return m_lookupLoading; }
@@ -319,6 +338,12 @@ public:
     Q_INVOKABLE void setFocusMode(bool value);
     Q_INVOKABLE void scrollBy(qreal dy);
     QVariantMap pdfInfo() const;
+    QObject *pdfStudio() const;
+    Q_INVOKABLE bool openPdfStudio(bool trusted);
+    Q_INVOKABLE QVariantMap verifyPdfSignature(int page, int number) const;
+    Q_INVOKABLE QString signPdf(const QString &destination, int page, int number, const QString &reason,
+                                const QString &location, const QString &position);
+    QVariantList pdfAssociations() const;
     QVariantList embeddedNotes() const;
     QVariantList pdfFields() const;
     QVariantList pdfLayers() const;
@@ -328,6 +353,7 @@ public:
     Q_INVOKABLE void locatePdfItem(int page, const QRectF &rect);
     Q_INVOKABLE QString pdfMarkupText(const QVariantMap &item) const;
     Q_INVOKABLE QString savePdf(const QString &path, bool replaceCurrent);
+    Q_INVOKABLE QString saveSearchablePdf(const QString &path);
     Q_INVOKABLE bool unlockPdf(const QString &password);
     Q_INVOKABLE QString pdfThumbnail(int page, int width = 110);
     Q_INVOKABLE void closeFootnote();
@@ -339,6 +365,12 @@ public:
     Q_INVOKABLE void speakCurrentPage();
     Q_INVOKABLE void stopSpeaking();
     Q_INVOKABLE void lookupText(const QString &text);
+    Q_INVOKABLE void lookupOffline(const QString &text);
+    Q_INVOKABLE bool localTranslationAvailable() const;
+    Q_INVOKABLE void translateLocal(const QString &text);
+    Q_INVOKABLE void translateText(const QString &text, bool once = false);
+    Q_INVOKABLE qint64 pageCacheBytes() const;
+    Q_INVOKABLE int pageCacheLimitMiB() const;
     Q_INVOKABLE void closeLookup();
     Q_INVOKABLE QVariantMap currentLocatorVariant() const;
     Q_INVOKABLE bool goToLocator(const QVariantMap &locator);
@@ -354,6 +386,8 @@ signals:
     void pdfItemActivated(const QVariantMap &item);
     void paginationChanged();
     void bookChanged();
+    void ocrChanged();
+    void ocrPreview(const QString &text, const QString &title);
     void loadingChanged();
     void errorChanged();
     void totalPagesChanged();
@@ -395,6 +429,7 @@ private:
         int length = 0;
     };
     struct SearchHit {
+        bool imageText = false;
         int chapter = 0;
         int localPage = 0;
         int globalPage = 0;
@@ -577,6 +612,7 @@ private:
     std::unique_ptr<QBuffer> m_fixedBuffer;
     std::unique_ptr<QPdfDocument> m_pdf;
     std::unique_ptr<PdfWorkspace> m_nativePdf;
+    PdfStudio *m_studio = nullptr;
     QTimer m_pdfScan;
     QString m_pdfOpenError;
     bool m_pdfLinked = false;
@@ -653,7 +689,12 @@ private:
     bool m_footnoteVisible = false;
     bool m_speaking = false;
     QObject *m_ttsProcess = nullptr;
-    QObject *m_net = nullptr;
+    qint64 pdfCacheLimit() const;
+    void clearPageCache();
+    void lookup(const QString &text, bool localOnly, bool forceTranslation, bool once);
+    TranslationClient *m_translator = nullptr;
+    bool m_lookupSuccess = false;
+    QString m_lookupStatus;
     QString m_lookupQuery;
     QString m_lookupResult;
     bool m_lookupLoading = false;
@@ -687,6 +728,18 @@ private:
     QPointF m_selFixedAnchor;
     QRectF m_selFixedRect;
     int m_pdfSelPage = -1;
+    void setupOcr();
+    QString writePdf(const QString &path, bool replaceCurrent, bool withText);
+    void loadOcr();
+    void autoRecognize();
+    WordLayer pageWords(int page) const;
+    QString fixedText(int page) const;
+    int ocrPage() const;
+    QString m_ocrStamp, m_ocrRequest;
+    QSet<int> m_ocrPages;
+    mutable QCache<int, WordLayer> m_ocrCache{8};
+    QTimer m_ocrTimer;
+    bool m_ocrSearchPending = false;
     int m_checkedTextPage = -1;
     int m_emptyPageNotice = -1;
     bool m_pageHasText = false;

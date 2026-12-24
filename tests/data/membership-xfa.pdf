@@ -1,0 +1,109 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+/Title (Library membership)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 1
+/Kids [ 4 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+/NeedsRendering true
+/AcroForm 10 0 R
+>>
+endobj
+4 0 obj
+<<
+/Type /Page
+/Resources <<
+>>
+/MediaBox [ 0.0 0.0 400 400 ]
+/Parent 2 0 R
+>>
+endobj
+5 0 obj
+<<
+/Length 46
+>>
+stream
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+endstream
+endobj
+6 0 obj
+<<
+/Length 197
+>>
+stream
+<config xmlns="http://www.xfa.org/schema/xci/3.0/"><acrobat><acrobat7><dynamicRender>required</dynamicRender></acrobat7></acrobat><present><pdf><interactive>1</interactive></pdf></present></config>
+endstream
+endobj
+7 0 obj
+<<
+/Length 1016
+>>
+stream
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb" locale="en_US">
+<pageSet><pageArea name="letter" id="cover"><contentArea x="0pt" y="0pt" w="400pt" h="400pt"/><medium stock="custom" short="400pt" long="400pt"/></pageArea></pageSet>
+<subform name="registration" w="400pt" h="280pt" layout="position">
+<draw name="heading" x="32pt" y="30pt" w="325pt" h="44pt"><value><text>Library membership</text></value><font typeface="Helvetica" size="20pt" weight="bold"/></draw>
+<draw name="label" x="32pt" y="86pt" w="315pt" h="22pt"><value><text>Name on card</text></value><font typeface="Helvetica" size="12pt"/></draw>
+<field name="holder" x="32pt" y="120pt" w="255pt" h="36pt">
+<ui><textEdit><border><edge thickness="1pt"/><fill><color value="224,239,232"/></fill></border><margin leftInset="3pt" topInset="3pt" rightInset="3pt" bottomInset="3pt"/></textEdit></ui>
+<font typeface="Helvetica" size="14pt"/><value><text>Ada</text></value></field>
+</subform></subform></template>
+endstream
+endobj
+8 0 obj
+<<
+/Length 168
+>>
+stream
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form1><registration><holder>Clara</holder></registration></form1></xfa:data></xfa:datasets>
+endstream
+endobj
+9 0 obj
+<<
+/Length 10
+>>
+stream
+</xdp:xdp>
+endstream
+endobj
+10 0 obj
+<<
+/XFA [ (preamble) 5 0 R (config) 6 0 R (template) 7 0 R (datasets) 8 0 R (postamble) 9 0 R ]
+/Fields [ ]
+>>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000015 00000 n 
+0000000082 00000 n 
+0000000141 00000 n 
+0000000228 00000 n 
+0000000322 00000 n 
+0000000418 00000 n 
+0000000666 00000 n 
+0000001734 00000 n 
+0000001953 00000 n 
+0000002013 00000 n 
+trailer
+<<
+/Size 11
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+2140
+%%EOF

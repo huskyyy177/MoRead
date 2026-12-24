@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QTextCursor>
 #include <QPainter>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -476,7 +477,11 @@ private slots:
         const auto book = BookLoader::load(html);
         const auto raw = book.chapters.first().html;
         QVERIFY(raw.contains(QStringLiteral("<i>仅引用斜体</i>")));
-        QVERIFY(raw.contains(QStringLiteral("<p>正常正文</p>")));
+        QTextDocument article;
+        article.setHtml(raw);
+        const auto body = article.find(QStringLiteral("正常正文"));
+        QVERIFY(!body.isNull());
+        QVERIFY(!body.charFormat().fontItalic() && body.charFormat().fontWeight() < QFont::DemiBold);
         QVERIFY(raw.contains(QStringLiteral("留下的文字")));
         QVERIFY(!raw.contains(QStringLiteral("应当隐藏")));
         QVERIFY(!raw.contains(QStringLiteral("<b>没有加粗")));

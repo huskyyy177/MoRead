@@ -1,0 +1,28 @@
+# This helper is out-of-process. A reader built without the optional SDK can
+# still use dictionaries, remote translation and an installed worker.
+option(MOREAD_LOCAL_TRANSLATION "Build CPU-only OPUS-MT translation worker" ON)
+set(MOREAD_TRANSLATION_ROOT "${CMAKE_BINARY_DIR}/translate" CACHE PATH "Translation SDK, prepared by build-translation.ps1")
+set(_t "${MOREAD_TRANSLATION_ROOT}")
+if(MSVC AND MOREAD_LOCAL_TRANSLATION AND EXISTS "${_t}/ct-build/ctranslate2.lib" AND
+   EXISTS "${_t}/sp-build/src/sentencepiece.lib" AND EXISTS "${_t}/sdk/bin/dnnl.dll")
+    set(_worker "${CMAKE_BINARY_DIR}/translation")
+    add_executable(moread_translate tools/translate.cpp)
+    target_include_directories(moread_translate SYSTEM PRIVATE
+        "${_t}/CTranslate2-4.9.4/include" "${_t}/sentencepiece-0.2.1/src")
+    target_link_libraries(moread_translate PRIVATE "${_t}/sp-build/src/sentencepiece.lib" "${_t}/ct-build/ctranslate2.lib")
+    target_compile_options(moread_translate PRIVATE /utf-8 /bigobj)
+    target_compile_definitions(moread_translate PRIVATE _USE_MATH_DEFINES NOMINMAX)
+    set_target_properties(moread_translate PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${_worker}" AUTOMOC OFF AUTORCC OFF)
+    add_dependencies(MoRead moread_translate)
+    configure_file("${_t}/ct-build/ctranslate2.dll" "${_worker}/ctranslate2.dll" COPYONLY)
+    configure_file("${_t}/sdk/bin/dnnl.dll" "${_worker}/dnnl.dll" COPYONLY)
+    foreach(_pair en_zh zh_en)
+        foreach(_file sentencepiece.model README.md metadata.json model/config.json model/model.bin model/shared_vocabulary.json)
+            configure_file("${_t}/translate-${_pair}-1_9/${_file}" "${_worker}/${_pair}/${_file}" COPYONLY)
+        endforeach()
+    endforeach()
+    set(MOREAD_TRANSLATION_ENABLED ON CACHE INTERNAL "Translation packaged")
+    message(STATUS "Local OPUS-MT English-Chinese translation enabled")
+else()
+    set(MOREAD_TRANSLATION_ENABLED OFF CACHE INTERNAL "Translation packaged")
+endif()

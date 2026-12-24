@@ -224,17 +224,22 @@ private slots:
         library->refresh();
         window->resize(918, 658);
         open(book.id);
+        const auto stage = visual(QStringLiteral("readingStage"));
+        QVERIFY(stage);
+        auto *page = stage->parentItem()->findChild<PageItem *>(QString(), Qt::FindDirectChildrenOnly);
+        QVERIFY(page && page->engine() == reader.get());
+        QTRY_COMPARE(page->width(), qreal(window->width() - 52));
         for (int i = 0; i < 6; ++i) reader->zoomIn();
         reader->setPan(70, 0);
-        QTest::qWait(220);
-        auto *page = window->findChild<PageItem *>();
-        QVERIFY(page);
+        QTRY_COMPARE(reader->panX(), 70.);
         const auto middle = page->mapToScene(page->boundingRect().center()).toPoint();
-        const auto frame = window->grabWindow();
-        QVERIFY(!frame.isNull());
+        QImage frame;
         const auto pixel = [&](const QImage &image, int dx, int dy) {
             return image.pixelColor((middle + QPoint(dx,dy)) * image.devicePixelRatio());
         };
+        // A first software frame can be a preview while native tiles are queued.
+        QTRY_VERIFY_WITH_TIMEOUT(!(frame = window->grabWindow()).isNull()
+                                 && pixel(frame, 115, 0).red() < 60, 3200);
         auto left = pixel(frame, 20, 0), right = pixel(frame, 115, 0);
         QVERIFY2(left.red() > 135 && left.blue() < 65, qPrintable(left.name()));
         QVERIFY2(right.blue() > 140 && right.red() < 60, qPrintable(right.name()));
@@ -321,6 +326,9 @@ private slots:
         key(Qt::Key_Tab, Qt::ControlModifier);
         QTRY_COMPARE(window->property("currentBookId").toString(), QStringLiteral("translation"));
         QCOMPARE(evaluate(QStringLiteral("appWindow.readerItem().pointerTool")).toString(), QStringLiteral("select"));
+        // The companion can resume from its saved parallel reading position.
+        evaluate(QStringLiteral("appWindow.readerItem().reader.goToPage(0)"));
+        QTRY_COMPARE(evaluate(QStringLiteral("appWindow.readerItem().reader.currentPage")).toInt(), 0);
         key(Qt::Key_Right);
         QTRY_COMPARE(evaluate(QStringLiteral("appWindow.readerItem().reader.currentPage")).toInt(), 1);
         QCOMPARE(reader->currentPage(), 0);

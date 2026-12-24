@@ -31,7 +31,7 @@ Window {
     readonly property bool split: !!leftTab && !!rightTab
     readonly property var currentPane: activeTab ? activeTab.pane : null
     readonly property string currentBookId: activeTab ? activeTab.pane.bookId : ""
-    readonly property bool tabsEnabled: !library.busy && !importReport.visible && !parallel.visible && !updateDialog.visible &&
+    readonly property bool tabsEnabled: !library.busy && !importReport.visible && !parallel.visible && !updateDialog.visible && !preferences.visible &&
                                         !libraryPage.dialogVisible && !(currentPane && currentPane.dialogOpen)
     property bool dropActive: false
 
@@ -236,6 +236,13 @@ Window {
         toast.show(message, iconName || "info")
     }
 
+    function openDictionary() {
+        if (view !== "library") showShelf()
+        if (view === "library") libraryPage.openDictionary()
+    }
+
+    function showSettings(section = 0) { preferences.show(section) }
+
     function checkForUpdates() {
         updateDialog.open()
         library.updates.check()
@@ -286,13 +293,16 @@ Window {
     }
 
     // ------------------------------- Library -------------------------------
+    AppSettings { id: preferences; host: appWindow }
+    Shortcut { sequence: "Ctrl+,"; enabled: appWindow.tabsEnabled; onActivated: appWindow.showSettings() }
     UpdateDialog {
         id: updateDialog
         checker: library.updates
     }
     LibraryPage {
         id: libraryPage
-        updateOpen: updateDialog.visible
+        updateOpen: updateDialog.visible || preferences.visible
+        onSettingsRequested: appWindow.showSettings()
         onCheckUpdatesRequested: appWindow.checkForUpdates()
         releaseBooks: (ids) => appWindow.releaseBooks(ids)
         anchors.top: workspaceBar.bottom
@@ -388,7 +398,8 @@ Window {
                 id: content
                 anchors.fill: parent
                 reader: tabHost.engine
-                currentPane: tabHost === appWindow.activeTab && !parallel.visible && !updateDialog.visible
+                currentPane: tabHost === appWindow.activeTab && !parallel.visible && !updateDialog.visible && !preferences.visible
+                onSettingsRequested: which => appWindow.showSettings(which)
                 inSplit: tabHost.inPair
                 onCheckUpdatesRequested: appWindow.checkForUpdates()
                 onPaneActivated: appWindow.focusTab(tabHost, false)

@@ -19,6 +19,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSettings>
+#include <QNetworkProxyFactory>
 #include <QScreen>
 #include <QTimer>
 
@@ -224,6 +225,7 @@ int main(int argc, char *argv[])
 {
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QGuiApplication app(argc, argv);
+    QNetworkProxyFactory::setUseSystemConfiguration(true);
     app.setOrganizationName(QStringLiteral("MoRead"));
     app.setOrganizationDomain(QStringLiteral("moread.local"));
     app.setApplicationName(QStringLiteral("MoRead"));

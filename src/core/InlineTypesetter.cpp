@@ -507,8 +507,9 @@ void InlineTypesetter::drawVerticalRuby(QPainter *p, qreal em, qreal height, con
         font.setPixelSize(qMax(5, qRound(qMin(step, i == 0 ? em : em * .46))));
         p->setFont(font);
         for (int j = 0; j < text.size(); ++j) {
+            const char32_t codepoint = text.at(j);
             p->drawText(QRectF((i == 0 ? -.5 : .25) * em, -height * .5 + j * step, em, step), Qt::AlignCenter,
-                        QString::fromUcs4(text.constData() + j, 1));
+                        QString::fromUcs4(&codepoint, 1));
         }
     }
 }

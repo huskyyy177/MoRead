@@ -1,4 +1,5 @@
 #include "LibraryModel.h"
+#include "OcrService.h"
 #include "CatalogClient.h"
 #include "LocalExtensions.h"
 #include "UpdateChecker.h"
@@ -98,6 +99,8 @@ bool filesHaveSameContents(const QString &left, const QString &right)
 LibraryModel::LibraryModel(QObject *parent)
     : QAbstractListModel(parent)
 {
+    loadPreferences();
+    m_ocr = new OcrService(this);
     m_catalog = new CatalogClient(this);
     m_extensions = new LocalExtensions(this);
     m_updates = new UpdateChecker(this);
@@ -108,6 +111,8 @@ LibraryModel::LibraryModel(QObject *parent)
 
 LibraryModel::~LibraryModel()
 {
+    delete m_ocr;
+    m_ocr = nullptr;
     m_stopImport.request_stop();
     stopIndexing();
 }
@@ -160,18 +165,17 @@ bool LibraryModel::indexBookText(const BookRecord &record, const BookData *impor
         return false;
 
     const bool pdf = record.format == QStringLiteral("pdf");
-    const bool xps = record.format == QStringLiteral("xps");
     const auto token = m_stopIndex.get_token();
-    const auto process = [id, path, stamp, pdf, xps, token](const BookData *book, const QString &workerDb) {
+    const auto process = [id, path, stamp, pdf, token](const BookData *book, const QString &workerDb) {
         try {
             BookData loaded;
             if (!pdf && !book) {
                 loaded = BookLoader::load(path);
                 book = &loaded;
             }
-            if (pdf || xps) {
+            if (pdf) {
                 QPdfDocument doc;
-                const auto result = doc.load(xps ? book->fixedDocumentFile : path);
+                const auto result = doc.load(path);
                 if (result != QPdfDocument::Error::None && result != QPdfDocument::Error::IncorrectPassword)
                     return false;
                 // Do not persist the text of password-protected documents.
@@ -292,10 +296,12 @@ void LibraryModel::rebuildVisible()
         const BookRecord &r = m_records.at(i);
         if (m_collection == QStringLiteral("recent") && r.lastOpenedAt <= 0)
             continue;
+        if (m_collection == u"reading" && (r.lastOpenedAt <= 0 || r.progress >= 1.0)) continue;
+        if (m_collection == u"finished" && r.progress < 1.0) continue;
         if (m_collection == QStringLiteral("favorites") && !r.favorite)
             continue;
         if (m_collection != QStringLiteral("all") && m_collection != QStringLiteral("recent")
-            && m_collection != QStringLiteral("favorites")
+            && m_collection != QStringLiteral("favorites") && m_collection != u"reading" && m_collection != u"finished"
             && !m_bookCollections.value(r.id).contains(m_collection))
             continue;
         if (!m_tagFilter.isEmpty() && !m_bookTags.value(r.id).contains(m_tagFilter))
@@ -659,6 +665,7 @@ void LibraryModel::refresh()
     refreshMissing();
     bool resetFilter = false;
     if (m_collection != QStringLiteral("all") && m_collection != QStringLiteral("favorites")
+        && m_collection != u"reading" && m_collection != u"finished"
         && m_collection != QStringLiteral("recent") && !customCollections().contains(m_collection)) {
         m_collection = QStringLiteral("all");
         resetFilter = true;
@@ -826,7 +833,7 @@ bool LibraryModel::prepareImport(PendingImport &pending, const QList<BookRecord>
             targetPath = source.absoluteFilePath();
         } else {
             targetPath = copyPath();
-            if (!QFile::copy(sourcePath, targetPath)) {
+            if (!(book.copyForLibrary ? book.copyForLibrary(targetPath) : QFile::copy(sourcePath, targetPath))) {
                 pending.error = QStringLiteral("无法复制文件到书架目录");
                 return false;
             }
@@ -856,6 +863,9 @@ bool LibraryModel::prepareImport(PendingImport &pending, const QList<BookRecord>
         return false;
     pending.book.comicArchive.clear(); // close the worker-owned mapping on its own thread
     pending.book.imagePage = {};
+    pending.book.previewPage = {};
+    pending.book.rasterSize = {};
+    pending.book.copyForLibrary = {};
     auto &rec = pending.record;
     if (recover >= 0) {
         pending.recovery = true;
@@ -864,7 +874,7 @@ bool LibraryModel::prepareImport(PendingImport &pending, const QList<BookRecord>
         rec.fileName = linkOnly ? targetPath : QFileInfo(targetPath).fileName();
         rec.missing = false;
         rec.sha256.clear();
-        rec.fileSize = source.size();
+        rec.fileSize = QFileInfo(targetPath).size();
         return true;
     }
 
@@ -909,6 +919,8 @@ bool LibraryModel::commitImport(PendingImport &pending)
                 QPdfDocument document;
                 if (document.load(bookFilePath(rec)) == QPdfDocument::Error::None && chapter < document.pageCount())
                     body = document.getAllText(chapter).text();
+            } else if (pending.book.wordPage && chapter < pending.book.comicPages.size()) {
+                body = pending.book.wordPage(chapter).text;
             } else if (chapter < pending.book.chapters.size()) {
                 const auto &part = pending.book.chapters.at(chapter);
                 body = htmlToPlainText(chapterHtml(pending.book, chapter));
@@ -941,6 +953,8 @@ bool LibraryModel::commitImport(PendingImport &pending)
     pending.ownedFile.clear();
     pending.ownedCover.clear();
     indexBookText(rec, &pending.book);
+    if (m_preferences.value(QStringLiteral("ocrImport")).toBool() && m_ocr->available()
+        && (pending.book.fixedLayout || !pending.book.resources.isEmpty())) m_ocr->scan(rec.id, -1, false, true);
     return true;
 }
 
@@ -1201,6 +1215,7 @@ int LibraryModel::removeBooks(const QVariantList &ids)
     if (selected.isEmpty() || !checkWrite(LibraryStore::removeBooks(selected)))
         return 0;
 
+    m_ocr->releaseBooks(selected);
     // Delete only owned files, after the database commit. A linked original,
     // a shared copy or a path outside the managed directory must stay intact.
     auto removeOwned = [](const QString &dir, const QString &name) {
@@ -1444,6 +1459,7 @@ void LibraryModel::requestSearch(const QString &query)
 QVariantList LibraryModel::describeHits(const QVariantList &hits) const
 {
     QVariantList out;
+    QMap<QString, QString> revisions;
     for (const QVariant &v : hits) {
         QVariantMap m = v.toMap();
         const int idx = recordIndexById(m.value(QStringLiteral("bookId")).toString());
@@ -1453,11 +1469,30 @@ QVariantList LibraryModel::describeHits(const QVariantList &hits) const
         m.insert(QStringLiteral("author"), m_records.at(idx).author);
         const int chapter = m.value(QStringLiteral("chapter")).toInt();
         const auto &format = m_records.at(idx).format;
-        m.insert(QStringLiteral("chapterTitle"), (format == QStringLiteral("pdf") || format == QStringLiteral("xps") || format == QStringLiteral("djvu")
+        if (m.value(QStringLiteral("ocr")).toBool()) {
+            const auto &record = m_records.at(idx);
+            if (!revisions.contains(record.id)) revisions.insert(record.id, LibraryStore::ocrRevision(bookFilePath(record)));
+            if (!LibraryStore::hasOcrPage(record.id, revisions.value(record.id), chapter)) continue;
+        }
+        m.insert(QStringLiteral("chapterTitle"), (m.value(QStringLiteral("ocr")).toBool() ? QStringLiteral("OCR · ") : QString())
+            + (format == u"cbz" || format == u"cbr" || format == u"cb7" || format == QStringLiteral("pdf") || format == QStringLiteral("xps") || format == QStringLiteral("djvu")
             ? QStringLiteral("第 %1 页") : QStringLiteral("第 %1 节")).arg(chapter + 1));
         out.append(m);
     }
     return out;
+}
+
+QObject *LibraryModel::ocr() const { return m_ocr; }
+
+int LibraryModel::scanLibraryOcr()
+{
+    if (!m_ocr->available()) return 0;
+    int queued = 0;
+    for (const auto &entry : std::as_const(m_records)) {
+        if (entry.missing || entry.format == u"txt") continue;
+        if (m_ocr->enqueueBook(entry.id, bookFilePath(entry), entry.title)) ++queued;
+    }
+    return queued;
 }
 
 int LibraryModel::rebuildSearchIndexAll()
@@ -1785,7 +1820,10 @@ void LibraryModel::updateReadingState(const QString &id, double progress, int ch
     r.progressLocator.bookId = id;
     if (!checkWrite(LibraryStore::saveProgress(r)))
         return;
+    const bool statusChanged = !m_records.at(idx).lastOpenedAt || (r.progress >= 1.0) != (m_records.at(idx).progress >= 1.0);
     m_records[idx] = r;
+    if (statusChanged && (m_collection == u"reading" || m_collection == u"finished" || m_collection == u"recent"))
+        rebuildVisible();
     const int row = visibleRowOfRecord(idx);
     if (row >= 0) {
         const QModelIndex mi = index(row);

@@ -21,6 +21,7 @@ public:
     QVariantMap properties() const;
     QVariantList objects(int page) const;
     QVariantList annotations() const;
+    QVariantList associatedObjects() const;
     QVariantMap interactiveItem(int page, const QPointF &point) const;
     QVariantList fields() const;
     QVariantList layers() const;
@@ -33,7 +34,8 @@ public:
 
     // Writes a new PDF at an unused staging path. Callers perform the atomic
     // replacement after releasing open file handles on Windows.
-    bool writeCopy(const QString &path, const QList<AnnotationRecord> &records, QString *error) const;
+    bool writeCopy(const QString &path, const QList<AnnotationRecord> &records, QString *error,
+                   const QSet<int> &ocrPages = {}, const QString &ocrStamp = {}) const;
     void markExported();
 
 private:

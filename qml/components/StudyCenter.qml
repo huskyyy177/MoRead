@@ -12,6 +12,23 @@ Item {
     property var selected: []
     property string message: ""
     property string definition: ""
+    readonly property var dictionaryReader: reader.createSession(root)
+    readonly property string provider: ({"auto": "Google，失败后转 MyMemory", "google": "Google 翻译",
+                                         "memory": "MyMemory", "libre": "自建 LibreTranslate"})[library.preferences.translationService]
+    Connections {
+        target: root.dictionaryReader
+        function onLookupChanged() {
+            if (root.dictionaryReader.lookupVisible)
+                root.definition = root.dictionaryReader.lookupStatus + "\n" + root.dictionaryReader.lookupResult
+        }
+    }
+    function translate() {
+        delay.stop()
+        if (dictionaryReader.lookupLoading) {
+            dictionaryReader.closeLookup()
+            definition = ""
+        } else if (search.text.trim()) dictionaryReader.translateText(search.text, true)
+    }
     readonly property string filter: ["", "highlight", "underline", "note", "ink", "margin"][kind.currentIndex] || ""
     signal jumpRequested(var entry)
 
@@ -23,9 +40,13 @@ Item {
         if (section === 2) define()
     }
     function define() {
-        definition = search.text.trim().length ? library.localDefinition(search.text) || "本地词典没有收录这个词。" : ""
+        delay.stop()
+        dictionaryReader.closeLookup()
+        definition = search.text.trim().length ? library.localDefinition(search.text) ||
+                     (library.lexiconInfo().heads ? "未命中，可尝试选取单个词语或使用联网翻译。" : "缺少 English.lex，请恢复安装包内的词库。") : ""
     }
     function switchSection(n) {
+        dictionaryReader.closeLookup()
         entries = []
         section = n
         limit = 100
@@ -115,7 +136,7 @@ Item {
         width: Math.min(780, Overlay.overlay.width - 34)
         height: Math.min(654, Overlay.overlay.height - 30)
         onOpened: root.refresh()
-        onClosed: { root.entries = []; delay.stop() }
+        onClosed: { root.entries = []; delay.stop(); root.dictionaryReader.closeLookup() }
         contentItem: ColumnLayout {
             spacing: 12
             RowLayout {
@@ -124,7 +145,7 @@ Item {
                 Icon { name: "book_marked"; size: 22; color: Theme.accent }
                 LabelText { text: "笔记与文献"; font.pixelSize: 19; font.weight: Font.DemiBold }
                 Repeater {
-                    model: ["全库笔记", "参考文献", "离线词典"]
+                    model: ["全库笔记", "参考文献", "词典与翻译"]
                     delegate: PillButton {
                         required property int index
                         required property string modelData
@@ -142,8 +163,8 @@ Item {
                 Input {
                     id: search
                     objectName: "studySearch"
-                    placeholderText: ["搜索书名、作者、摘录或笔记", "搜索书名、作者、DOI 或期刊", "输入一个词或短语在本地查询"][root.section]
-                    onTextEdited: { root.limit = 100; delay.restart() }
+                    placeholderText: ["搜索书名、作者、摘录或笔记", "搜索书名、作者、DOI 或期刊", "输入中文或英文，回车查词"][root.section]
+                    onTextEdited: { root.dictionaryReader.closeLookup(); root.limit = 100; delay.restart() }
                     onAccepted: root.refresh()
                 }
                 ComboBox {
@@ -160,7 +181,21 @@ Item {
                     enabled: root.entries.length > 0
                     onClicked: root.selected = root.entries.map(v => v.id)
                 }
-                Mini { visible: root.section === 2; text: "查词"; onClicked: root.define() }
+                Mini { visible: root.section === 2; text: "离线查词"; onClicked: root.define() }
+                Mini {
+                    visible: root.section === 2 && root.dictionaryReader.localTranslationAvailable()
+                    text: "本机翻译"
+                    enabled: !!search.text.trim() && !root.dictionaryReader.lookupLoading
+                    onClicked: { delay.stop(); root.dictionaryReader.translateLocal(search.text) }
+                }
+                PillButton {
+                    visible: root.section === 2
+                    objectName: "shelfTranslate"
+                    compact: true
+                    enabled: !!search.text.trim()
+                    text: root.dictionaryReader.lookupLoading ? "取消" : "单次翻译"
+                    onClicked: root.translate()
+                }
             }
 
             StackLayout {
@@ -274,6 +309,7 @@ Item {
                 }
                 ColumnLayout {
                     spacing: 10
+                    Caption { text: "输入时仅查本地。点击单次翻译会将输入内容发送至 " + root.provider + "。" }
                     ScrollView {
                         visible: root.definition.length > 0
                         Layout.fillWidth: true
@@ -284,7 +320,9 @@ Item {
                             selectByMouse: true
                             readOnly: true
                             textFormat: TextEdit.PlainText
+                            objectName: "shelfDefinition"
                             text: root.definition
+                            onTextChanged: cursorPosition = 0
                             color: Theme.ink
                             padding: 12
                             wrapMode: TextEdit.Wrap

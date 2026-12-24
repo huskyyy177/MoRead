@@ -1,4 +1,7 @@
 #include "ReaderWindowFixture.h"
+#include "core/TranslationClient.h"
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -65,7 +68,7 @@ private slots:
         QVERIFY(!finished.last().last().toString().isEmpty());
         QVERIFY(library->localDefinition(QStringLiteral("根")).contains(QStringLiteral("roots")));
         QVERIFY(library->removeDictionary(QStringLiteral("植物学")));
-        QVERIFY(library->localDefinition(QStringLiteral("根")).isEmpty());
+        QVERIFY(!library->localDefinition(QStringLiteral("根")).contains(QStringLiteral("植物学")));
         QVERIFY(library->localDefinition(QStringLiteral("peer review")).contains(QStringLiteral("同行")));
     }
 
@@ -108,6 +111,98 @@ private slots:
         QVERIFY(!reader->lookupResult().contains(QStringLiteral("<b>")));
         QCOMPARE(library->localDefinition(QStringLiteral("lake")), reader->lookupResult());
         reader->closeLookup();
+    }
+
+    void lexiconAndPreferencesAcrossReaders()
+    {
+        const auto stats = library->lexiconInfo();
+        QVERIFY(stats.value(QStringLiteral("heads")).toInt() > 700000);
+        QVERIFY(stats.value(QStringLiteral("reverse")).toInt() > 500000);
+        for (const auto &term : {QStringLiteral("…ＬＩＢＲＡＲＹ！"), QStringLiteral("h\u00ade\u200bllo"),
+                                 QStringLiteral("d i c t i o n a r y"), QStringLiteral("“atmo-\nsphere”"),
+                                 QStringLiteral("图书馆"), QStringLiteral("太阳系")}) {
+            reader->lookupOffline(term);
+            QVERIFY2(reader->lookupSuccess(), qPrintable(term + reader->lookupResult()));
+            QVERIFY(!reader->lookupLoading());
+        }
+        reader->closeLookup();
+        ReaderEngine second(library.get());
+        QVERIFY(library->setPreference(QStringLiteral("pageCacheMiB"), 88));
+        QCOMPARE(second.pageCacheLimitMiB(), 88);
+        QCOMPARE(reader->pageCacheLimitMiB(), 88);
+        QVERIFY(library->setPreference(QStringLiteral("prefetch"), false));
+        QVERIFY(library->setPreference(QStringLiteral("ocrDetail"), 2));
+        QVERIFY(library->setPreference(QStringLiteral("pdfAuthor"), QStringLiteral("   Study   group   ")));
+        QVERIFY(!library->setPreference(QStringLiteral("translationUrl"), QStringLiteral("http://example.org/translate")));
+        QVERIFY(!library->setPreference(QStringLiteral("translationService"), QStringLiteral("bad")));
+        second.setAllowNetwork(true);
+        QVERIFY(reader->allowNetwork());
+        QSignalSpy cleared(library.get(), &LibraryModel::clearCachesRequested);
+        library->clearPageCaches();
+        QCOMPARE(cleared.size(), 1);
+        {
+            LibraryModel reopened;
+            const auto prefs = reopened.preferences();
+            QCOMPARE(prefs.value(QStringLiteral("ocrDetail")).toInt(), 2);
+            QCOMPARE(prefs.value(QStringLiteral("pdfAuthor")).toString(), QStringLiteral("Study group"));
+            QCOMPARE(prefs.value(QStringLiteral("pageCacheMiB")).toInt(), 88);
+            QVERIFY(!prefs.value(QStringLiteral("prefetch")).toBool());
+        }
+        library->resetPreferences();
+        QVERIFY(!reader->allowNetwork() && !second.allowNetwork());
+        QVERIFY(library->preferences().value(QStringLiteral("prefetch")).toBool());
+    }
+
+    void servicePayloadsAndLocalEndpoint()
+    {
+        QString problem;
+        const auto google = TranslationClient::parse(QStringLiteral("google"),
+            R"([[["One.","First"],[" Two.","Second"]],null,"en"])", &problem);
+        QCOMPARE(google, QStringLiteral("One. Two."));
+        const auto unavailable = TranslationClient::parse(QStringLiteral("memory"),
+            R"({"responseStatus":"429","quotaFinished":true,"responseData":{"translatedText":"quota"}})", &problem);
+        QVERIFY(unavailable.isEmpty() && !problem.isEmpty());
+        const auto memory = TranslationClient::parse(QStringLiteral("memory"),
+            R"({"responseStatus":"200","responseData":{"translatedText":"A &amp; B"}})", &problem);
+        QCOMPARE(memory, QStringLiteral("A & B"));
+        const auto original = QStringLiteral("月光下的图书馆。 Reading in the evening! 🌙 ").repeated(45);
+        const auto chunks = TranslationClient::segments(original);
+        QVERIFY(chunks.size() > 2);
+        QCOMPARE(chunks.join(QString()), original);
+        for (const auto &s : chunks) QVERIFY(s.toUtf8().size() <= 480 && !s.back().isHighSurrogate());
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        const auto endpoint = QStringLiteral("http://127.0.0.1:%1/translate").arg(server.serverPort());
+        QVERIFY(library->setPreference(QStringLiteral("translationUrl"), endpoint));
+        QVERIFY(library->setPreference(QStringLiteral("translationService"), QStringLiteral("libre")));
+        const auto text = QStringLiteral("离开公园。");
+        const auto translated = QStringLiteral("Leave the park.");
+        QByteArray bytes;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *peer = server.nextPendingConnection();
+            connect(peer, &QTcpSocket::readyRead, &server, [&, peer] {
+                bytes += peer->readAll();
+                const auto mark = bytes.indexOf("\r\n\r\n");
+                if (mark < 0) return;
+                auto payload = QJsonDocument::fromJson(bytes.sliced(mark + 4));
+                if (payload.isNull()) return;
+                QVERIFY(bytes.startsWith("POST /translate HTTP/"));
+                QCOMPARE(payload.object().value(u"q").toString(), text);
+                QCOMPARE(payload.object().value(u"target").toString(), QStringLiteral("en"));
+                const auto reply = QJsonDocument(QJsonObject{{QStringLiteral("translatedText"), translated}}).toJson();
+                peer->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                           + QByteArray::number(reply.size()) + "\r\n\r\n" + reply);
+                peer->disconnectFromHost();
+            });
+        });
+        reader->translateText(text, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!reader->lookupLoading(), 6000);
+        QVERIFY2(reader->lookupSuccess(), qPrintable(reader->lookupResult()));
+        QCOMPARE(reader->lookupResult(), translated);
+        QVERIFY(!reader->allowNetwork());
+        reader->closeLookup();
+        library->resetPreferences();
     }
 
     void citationsAndFiltering()

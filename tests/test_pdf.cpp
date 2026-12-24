@@ -1,5 +1,6 @@
 #include "ReaderWindowFixture.h"
 #include "core/PdfWorkspace.h"
+#include "core/PdfStudio.h"
 
 #include <QPdfDocument>
 #include <QPdfDocumentRenderOptions>
@@ -94,6 +95,196 @@ private slots:
     }
     void cleanup() { checkWindow(); }
     void cleanupTestCase() { stopWindow(); }
+
+    void interopStampThreadAndForms()
+    {
+        PdfWorkspace original, saved;
+        QString error;
+        const auto source = QStringLiteral(MOREAD_SOURCE_DIR "/tests/data/interoperability.pdf");
+        QVERIFY2(original.open(source, {}, QStringLiteral("review"), &error), qPrintable(error));
+        QVERIFY(original.scan(0));
+        QCOMPARE(original.properties().value(QStringLiteral("unreadable")).toInt(), 0);
+        QCOMPARE(original.annotations().size(), 6);
+        QCOMPARE(original.associatedObjects().size(), 2);
+        const auto entries = original.annotations();
+        const auto stamp = entries.first().toMap();
+        QCOMPARE(stamp.value(QStringLiteral("id")).toString(), QStringLiteral("check-17"));
+        QVERIFY(stamp.value(QStringLiteral("hasAppearance")).toBool());
+        QVERIFY(stamp.value(QStringLiteral("popup")).toInt() > 0);
+        QCOMPARE(entries.at(1).toMap().value(QStringLiteral("replyTo")), stamp.value(QStringLiteral("number")));
+        QCOMPARE(entries.at(2).toMap().value(QStringLiteral("replyId")).toString(), QStringLiteral("reply-17"));
+        QCOMPARE(entries.at(4).toMap().value(QStringLiteral("attachment")).toString(), QStringLiteral("notes.txt"));
+        QCOMPARE(entries.last().toMap().value(QStringLiteral("ink")).toList().size(), 2);
+        const auto fields = original.fields();
+        QCOMPARE(fields.size(), 4);
+        for (const auto &field : fields) {
+            const auto f = field.toMap();
+            const auto kind = f.value(QStringLiteral("kind")).toString();
+            const auto num = f.value(QStringLiteral("number")).toInt();
+            const auto val = kind == u"multi" ? QStringLiteral("[\"Fiction\",\"History\"]")
+                         : kind == u"choice" ? QStringLiteral("Research")
+                         : kind == u"check" ? f.value(QStringLiteral("on")).toString() : QStringLiteral("Science Club");
+            QVERIFY2(original.setField(0, num, val, &error), qPrintable(error));
+        }
+        AnnotationRecord note;
+        note.id = QStringLiteral("new");
+        note.type = QStringLiteral("note");
+        note.page = 0;
+        note.x = .94; note.y = .07; note.w = .03; note.h = .04;
+        note.note = QStringLiteral("旁注");
+        const auto path = qEnvironmentVariable("MOREAD_REVIEW_OUT", dir.filePath(QStringLiteral("peer.pdf")));
+        QVERIFY2(original.writeCopy(path, {note}, &error), qPrintable(error));
+        QVERIFY2(saved.open(path, {}, QStringLiteral("review"), &error, {note.id}), qPrintable(error));
+        QVERIFY(saved.scan(0));
+        QCOMPARE(saved.annotations(), entries);
+        QCOMPARE(saved.associatedObjects(), original.associatedObjects());
+        for (const auto &field : saved.fields()) {
+            const auto f = field.toMap();
+            const auto kind = f.value(QStringLiteral("kind")).toString();
+            if (kind == u"multi") QCOMPARE(f.value(QStringLiteral("selected")).toStringList(),
+                QStringList({QStringLiteral("Fiction"), QStringLiteral("History")}));
+            if (kind == u"choice") QCOMPARE(f.value(QStringLiteral("value")).toString(), QStringLiteral("Research"));
+        }
+        const QRect area(15, 57, 452, 208);
+        QCOMPARE(original.render(0, {500, 560}, 0, area), saved.render(0, {500, 560}, 0, area));
+    }
+
+#ifdef MOREAD_HAS_PDF_STUDIO
+    void editorHistoryAndOriginalAppearances()
+    {
+        const auto file = QStringLiteral(MOREAD_SOURCE_DIR "/tests/data/interoperability.pdf");
+        PdfStudio editor;
+        QVERIFY(editor.available());
+        editor.start(file, {}, 1, 0, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(), 10000);
+        QVERIFY2(editor.active(), qPrintable(editor.message()));
+        const auto initial = editor.state()[QStringLiteral("objects")].toList().size();
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("edit")}, {QStringLiteral("action"), QStringLiteral("addRect")},
+                     {QStringLiteral("stroke"), QStringLiteral("#808088")}, {QStringLiteral("weight"), 3}});
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.state()[QStringLiteral("objects")].toList().size(), initial + 1);
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("undo")}});
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.state()[QStringLiteral("objects")].toList().size(), initial);
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("redo")}});
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY(editor.state()[QStringLiteral("changed")].toBool());
+        QSignalSpy saved(&editor, &PdfStudio::saved);
+        editor.save(file);
+        QVERIFY(!editor.busy() && !editor.message().isEmpty());
+    }
+    void restoreAndFillEditedPdf()
+    {
+        PdfStudio editor;
+        editor.start(QStringLiteral(MOREAD_SOURCE_DIR "/tests/data/interoperability.pdf"), {}, 1, 0, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(), 10000);
+        const auto initial = editor.state()[QStringLiteral("objects")].toList().size();
+        QSignalSpy saved(&editor, &PdfStudio::saved);
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("edit")}, {QStringLiteral("action"), QStringLiteral("addText")},
+                     {QStringLiteral("text"), QStringLiteral("Revised 2026")}, {QStringLiteral("size"), 13}});
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(editor.state()[QStringLiteral("objects")].toList().size() == initial + 1, qPrintable(editor.message()));
+        const auto copy = dir.filePath(QStringLiteral("对象副本.pdf"));
+        editor.save(copy);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(), 10000);
+        QVERIFY2(saved.size() == 1, qPrintable(editor.message()));
+        PdfWorkspace check;
+        QString error;
+        QVERIFY2(check.open(copy, {}, QStringLiteral("new"), &error), qPrintable(error));
+        QVERIFY(check.scan(0));
+        QCOMPARE(check.annotations().size(), 6);
+        for (auto entry : check.fields()) {
+            const auto field = entry.toMap();
+            const auto kind = field.value(QStringLiteral("kind")).toString();
+            if (kind != u"check" && kind != u"multi") continue;
+            const auto value = kind == u"multi" ? QStringLiteral("[\"Science\",\"Art\"]") : field.value(QStringLiteral("on")).toString();
+            QVERIFY2(check.setField(0, field.value(QStringLiteral("number")).toInt(), value, &error), qPrintable(error));
+        }
+        const auto filled = qEnvironmentVariable("MOREAD_FIELDS_OUT", dir.filePath(QStringLiteral("filled-objects.pdf")));
+        QVERIFY2(check.writeCopy(filled, {}, &error), qPrintable(error));
+    }
+    void interactiveXfaAndDocumentActions()
+    {
+        PdfStudio editor;
+        const auto path = QStringLiteral(MOREAD_SOURCE_DIR "/tests/data/membership-xfa.pdf");
+        editor.start(path, {}, 1, 0, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(), 12000);
+        QVERIFY2(editor.state()[QStringLiteral("xfa")].toBool(), qPrintable(editor.message()));
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("click")}, {QStringLiteral("x"), .25}, {QStringLiteral("y"), .34}});
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY(editor.state()[QStringLiteral("textField")].toBool());
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("fill")}, {QStringLiteral("text"), QStringLiteral("Library member")}});
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(editor.message().isEmpty(), qPrintable(editor.message()));
+        const auto copy = qEnvironmentVariable("MOREAD_XFA_OUT", dir.filePath(QStringLiteral("xfa.pdf")));
+        QSignalSpy saved(&editor, &PdfStudio::saved);
+        editor.save(copy);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(), 10000);
+        QVERIFY2(saved.size() == 1, qPrintable(editor.message()));
+        editor.start(QStringLiteral(MOREAD_SOURCE_DIR "/tests/data/checkout-js.pdf"), {}, 1, 0, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(), 10000);
+        QVERIFY2(editor.message().contains(QStringLiteral("Count: 87")), qPrintable(editor.message()));
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("click")}, {QStringLiteral("x"), .2}, {QStringLiteral("y"), .6}});
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY(editor.state()[QStringLiteral("textField")].toBool());
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("fill")}, {QStringLiteral("text"), QStringLiteral("42")}});
+        QTRY_VERIFY(!editor.busy());
+        const auto form = dir.filePath(QStringLiteral("calculation.pdf"));
+        editor.save(form);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(), 10000);
+        QVERIFY2(saved.size() == 2, qPrintable(editor.message()));
+        PdfWorkspace result;
+        QString error;
+        QVERIFY2(result.open(form, {}, {}, &error), qPrintable(error));
+        QVERIFY(result.scan(0));
+        QCOMPARE(result.fields().last().toMap().value(QStringLiteral("value")).toString(), QStringLiteral("42"));
+    }
+#endif
+
+    void objectEditorFromReaderPane()
+    {
+#ifdef MOREAD_HAS_PDF_STUDIO
+        const auto input = QStringLiteral(MOREAD_SOURCE_DIR "/tests/data/interoperability.pdf");
+        const auto id = library->importFiles({input}).value(QStringLiteral("firstId")).toString();
+        QVERIFY(!id.isEmpty());
+        window->resize(1370, 880);
+        open(id);
+        QTRY_VERIFY(reader->pdfInfo().value(QStringLiteral("scanned")).toInt() > 0);
+        click(QStringLiteral("pdfToolsButton"));
+        click(QStringLiteral("pdfSection_3"));
+        click(QStringLiteral("openPdfStudio"));
+        auto *popup = window->findChild<QObject *>(QStringLiteral("pdfStudio"));
+        QVERIFY(popup);
+        QTRY_VERIFY_WITH_TIMEOUT(popup->property("ready").toBool(), 10000);
+        QTRY_VERIFY(visual(QStringLiteral("studioPageImage")));
+        auto *sheet = visual(QStringLiteral("studioPageImage"));
+        QTRY_VERIFY(sheet->property("status").toInt() == 1);
+        auto *session = qobject_cast<PdfStudio *>(reader->pdfStudio());
+        QVERIFY(session && session->active());
+        auto items = session->state().value(QStringLiteral("objects")).toList();
+        QVERIFY(!items.isEmpty());
+        for (const auto &object : items) {
+            const auto map = object.toMap();
+            if (map.value(QStringLiteral("text")).toString().size() < 5) continue;
+            const auto point = sheet->mapToScene(QPointF(sheet->width() * (map.value(QStringLiteral("x")).toDouble() + .5 * map.value(QStringLiteral("w")).toDouble()),
+                                                          sheet->height() * (map.value(QStringLiteral("y")).toDouble() + .5 * map.value(QStringLiteral("h")).toDouble())));
+            QTest::mouseClick(window, Qt::LeftButton, {}, point.toPoint());
+            break;
+        }
+        QTRY_VERIFY(popup->property("picked").toInt() >= 0);
+        const auto output = qEnvironmentVariable("MOREAD_STUDIO_DEMO");
+        if (!output.isEmpty()) {
+            QTest::qWait(120);
+            QVERIFY(window->grabWindow().save(output));
+        }
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!session->active());
+        key(Qt::Key_Escape);
+        QVERIFY(reader->hasBook());
+#else
+        QSKIP("Optional PDF editor unavailable");
+#endif
+    }
 
     void layersAndRotatedTile()
     {

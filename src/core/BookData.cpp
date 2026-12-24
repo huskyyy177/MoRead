@@ -61,7 +61,7 @@ int WordLayer::caret(const QPointF &point, bool clamp) const
     }
     if (!closest) return -1;
     const auto &r = closest->box;
-    qreal ratio = qBound(0., (point.x() - r.left()) / r.width(), 1.);
+    qreal ratio = qBound(0., closest->vertical ? (point.y() - r.top()) / r.height() : (point.x() - r.left()) / r.width(), 1.);
     if (QStringView(text).mid(closest->start, closest->end - closest->start).isRightToLeft()) ratio = 1 - ratio;
     auto pos = closest->start + qRound((closest->end - closest->start) * ratio);
     if (pos > closest->start && pos < closest->end && text.at(pos).isLowSurrogate()) --pos;
@@ -82,7 +82,9 @@ QList<QPolygonF> WordLayer::regions(int from, int to) const
             last = length - last;
         }
         const auto &b = span.box;
-        const QRectF rect(b.x() + b.width() * first / length, b.y(), b.width() * (last - first) / length, b.height());
+        const QRectF rect = span.vertical
+            ? QRectF(b.x(), b.y() + b.height() * first / length, b.width(), b.height() * (last - first) / length)
+            : QRectF(b.x() + b.width() * first / length, b.y(), b.width() * (last - first) / length, b.height());
         if (!rect.isEmpty()) result.append(QPolygonF(rect));
     }
     return result;
@@ -242,15 +244,15 @@ BookFormat formatFromExtension(const QString &suffix)
     if (s == QStringLiteral("djvu") || s == QStringLiteral("djv")) return BookFormat::Djvu;
     if (s == QStringLiteral("chm")) return BookFormat::Chm;
     if (s == QStringLiteral("xps") || s == QStringLiteral("oxps")) return BookFormat::Xps;
-    if (s == QStringLiteral("kfx")) return BookFormat::Kfx;
+    if (s == QStringLiteral("kfx") || s == QStringLiteral("kfx-zip")) return BookFormat::Kfx;
     return BookFormat::Unknown;
 }
 
 QString supportedExtensionsFilter()
 {
     return QStringLiteral("电子书 (*.epub *.pdf *.mobi *.azw *.azw3 *.prc *.txt *.fb2 *.docx *.md "
-                          "*.markdown *.html *.htm *.xhtml *.cbz *.cb7 *.cbr *.djvu *.djv *.xps *.oxps *.chm *.kfx *.pdb);;EPUB (*.epub);;PDF (*.pdf);;"
-                          "Kindle (*.mobi *.azw *.azw3 *.prc *.pdb *.kfx);;纯文本 (*.txt);;FB2 (*.fb2);;"
+                          "*.markdown *.html *.htm *.xhtml *.cbz *.cb7 *.cbr *.djvu *.djv *.xps *.oxps *.chm *.kfx *.kfx-zip *.pdb);;EPUB (*.epub);;PDF (*.pdf);;"
+                          "Kindle (*.mobi *.azw *.azw3 *.prc *.pdb *.kfx *.kfx-zip);;纯文本 (*.txt);;FB2 (*.fb2);;"
                           "Word (*.docx);;Markdown (*.md *.markdown);;网页 (*.html *.htm *.xhtml);;"
                           "漫画 (*.cbz *.cbr *.cb7);;DjVu (*.djvu *.djv);;XPS (*.xps *.oxps);;CHM (*.chm);;所有文件 (*)");
 }
@@ -270,7 +272,8 @@ bool ResourcePool::looksLikeImage(const QByteArray &bytes)
         return true;
     const QByteArray prefix = bytes.left(16);
     return prefix.startsWith("\x89PNG") || prefix.startsWith("\xFF\xD8\xFF") || prefix.startsWith("GIF8")
-           || prefix.startsWith("BM") || prefix.startsWith("RIFF");
+           || prefix.startsWith("BM") || (prefix.startsWith("RIFF") && prefix.mid(8, 4) == "WEBP")
+           || prefix.startsWith(QByteArray("II*\0", 4)) || prefix.startsWith(QByteArray("MM\0*", 4));
 }
 
 QByteArray ResourcePool::normalizeImage(const QByteArray &bytes, int maxDimension)

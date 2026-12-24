@@ -21,8 +21,15 @@ Item {
     signal paneActivated()
     signal shelfRequested()
     signal checkUpdatesRequested()
+    signal settingsRequested(int which)
     signal discardPdfApproved(bool windowClose)
     function guardPdf(windowClose) { return pdfTools.guardClose(windowClose) }
+    OcrPanel {
+        id: ocr
+        engine: root.reader
+        onSettingsRequested: root.settingsRequested(5)
+        onCopied: root.toast("已复制识别文字", "circle_check")
+    }
     PdfTools {
         id: pdfTools
         engine: root.reader
@@ -75,6 +82,7 @@ Item {
     property string selColor: "yellow"
     property bool thumbOpen: false
     property bool marginOpen: false
+    property bool lookupTab: false
     property var marginStrokes: []
     property var sketchUndo: []
     property string marginTool: "pen"
@@ -82,11 +90,11 @@ Item {
     property bool marginDirty: false
     property string marginBookId: ""
     property var marginBase: ({})
-    readonly property bool dialogOpen: notePopup.visible || passwordPopup.visible || clearInkPopup.visible || marginConflict.visible
-                                       || extraTools.visible || footnotePopup.visible || pdfTools.opened || accessibleReader.visible || extensionCenter.opened
+    readonly property bool dialogOpen: ocr.visible || notePopup.visible || passwordPopup.visible || clearInkPopup.visible || marginConflict.visible
+                                       || extraTools.visible || pdfTools.opened || accessibleReader.visible || extensionCenter.opened
     readonly property bool canUseShortcuts: currentPane && visible && !library.busy && reader.hasBook && !reader.pdfPasswordRequired
                                             && activePanel.length === 0 && !dialogOpen
-                                            && !pageInput.activeFocus && !marginText.activeFocus
+                                            && !pageInput.activeFocus && !marginText.activeFocus && !lookupPane.editing
     onThumbOpenChanged: {
         if (thumbOpen && width < 1080) marginOpen = false
         if (thumbOpen) Qt.callLater(thumbList.revealPage)
@@ -101,6 +109,7 @@ Item {
             closePanel()
         } else {
             flushMargin()
+            root.lookupTab = false
             reader.closeLookup()
             root.forceActiveFocus()
         }
@@ -125,7 +134,9 @@ Item {
 
     function openLookup() {
         if (!reader.hasSelection) {
-            root.toast("先选中一段文字，再点「译」或按 " + root.keySeq("lookup", "D"), "info")
+            root.lookupTab = true
+            root.marginOpen = true
+            Qt.callLater(lookupPane.focusQuery)
             return
         }
         if (reader.selectedIsImage || reader.selectedIsPageArea) {
@@ -232,6 +243,9 @@ Item {
         var block = "【" + reader.lookupQuery + "】\n" + body + "\n"
         marginText.text = marginText.text.length > 0 ? (marginText.text + "\n" + block) : block
         saveMargin()
+        root.lookupTab = false
+        marginText.forceActiveFocus()
+        marginText.cursorPosition = marginText.length
     }
 
     signal backRequested()
@@ -385,6 +399,10 @@ Item {
                         passwordPopup.open()
                 })
         }
+        function onOcrChanged() {
+            if (reader.ocrHere && reader.fixedLayout && root.pointerTool === "hand" && !reader.penMode && !reader.canPan)
+                root.pointerTool = "select"
+        }
         function onFootnoteChanged() {
             if (reader.footnoteVisible) {
                 footnoteScroll.contentY = 0
@@ -398,8 +416,10 @@ Item {
                 reader.closeFootnote()
         }
         function onLookupChanged() {
-            if (reader.lookupVisible)
+            if (reader.lookupVisible && (!root.marginOpen || reader.lookupLoading || !marginText.activeFocus)) {
+                root.lookupTab = true
                 root.marginOpen = true
+            }
         }
         function onBookChanged() {
             root.loadMargin()
@@ -1090,6 +1110,19 @@ Item {
                     onClicked: reader.setContinuous(!reader.continuous)
                 }
                 ReaderButton {
+                    visible: root.width >= 1080 && reader.ocrSupported
+                    objectName: "ocrButton"
+                    icon: "scan_text"
+                    iconSize: 19
+                    iconColor: root.tc.text
+                    hoverBg: root.softHover
+                    activeBg: root.accentTint
+                    activeColor: root.tc.accent
+                    active: reader.ocrHere || (library.ocr.busy && library.ocr.book === reader.bookId)
+                    tooltip: active && library.ocr.busy ? library.ocr.status : "文字识别 · 本页与整本"
+                    onClicked: ocr.show()
+                }
+                ReaderButton {
                     visible: !root.compactPane && reader.isPdf
                     objectName: "pdfToolsButton"
                     icon: "pdf_edit"
@@ -1101,7 +1134,7 @@ Item {
                     onClicked: pdfTools.open()
                 }
                 ReaderButton {
-                    visible: root.width >= 916 && reader.hasFixedText
+                    visible: !root.compactPane && reader.fixedLayout
                     objectName: "thumbnailToggle"
                     icon: "layers"
                     iconSize: 19
@@ -1301,11 +1334,13 @@ Item {
                         }
                         MenuItem { text: "文本阅读与键盘选字  F6"; onTriggered: accessibleReader.open() }
                         MenuItem { text: "阅读扩展  Ctrl+Shift+P"; onTriggered: extensionCenter.open() }
+                        MenuItem { text: "文字识别 · OCR"; enabled: reader.ocrSupported; onTriggered: ocr.show() }
                         MenuItem { text: "PDF 工具与写回"; enabled: reader.isPdf; onTriggered: pdfTools.open() }
                         MenuItem { text: "目录"; onTriggered: root.togglePanel("toc") }
                         MenuItem { text: reader.bookmarked ? "移除本页书签" : "添加书签"; onTriggered: reader.toggleBookmark() }
                         MenuItem { text: "书签列表"; onTriggered: root.togglePanel("bookmarks") }
                         MenuItem { text: "标注与笔记"; onTriggered: root.togglePanel("annotations") }
+                        MenuItem { text: "应用设置    Ctrl+,"; onTriggered: root.settingsRequested(0) }
                         MenuItem { text: "排版与主题"; onTriggered: root.togglePanel("settings") }
                         MenuItem { text: reader.penMode ? "退出画笔" : "画笔"; onTriggered: reader.setPenMode(!reader.penMode) }
                         MenuItem { text: "划词查词 / 翻译"; onTriggered: root.openLookup() }
@@ -1319,7 +1354,7 @@ Item {
                             }
                         }
                         MenuItem { text: reader.continuous ? "切回分页" : "连续滚动"; onTriggered: reader.setContinuous(!reader.continuous) }
-                        MenuItem { text: "页面缩略图"; enabled: reader.hasFixedText; onTriggered: root.thumbOpen = !root.thumbOpen }
+                        MenuItem { text: "页面缩略图"; enabled: reader.fixedLayout; onTriggered: root.thumbOpen = !root.thumbOpen }
                         MenuItem { text: reader.fitWidth ? "适合页面" : "适合宽度"; enabled: reader.fixedLayout; onTriggered: reader.setFitWidth(!reader.fitWidth) }
                         MenuItem { text: "顺时针旋转 90°"; enabled: reader.fixedLayout; onTriggered: reader.rotateClockwise() }
                         MenuItem { text: "后退"; enabled: reader.canGoBack; onTriggered: reader.goBack() }
@@ -1801,6 +1836,17 @@ Item {
                 ToolTip.delay: 500
             }
             IconButton {
+                visible: reader.ocrSupported && (reader.selectedIsPageArea || reader.selectedIsImage)
+                objectName: "ocrSelection"
+                icon: "scan_text"
+                buttonSize: 34
+                iconSize: 19
+                iconColor: root.tc.accent
+                hoverBg: root.softHover
+                tooltip: "识别选中图像里的文字"
+                onClicked: if (reader.recognizeSelection()) root.toast("正在本机识别图像…", "scan_text")
+            }
+            IconButton {
                 visible: !reader.selectedIsImage
                 icon: "ellipsis"
                 buttonSize: 32
@@ -2064,6 +2110,7 @@ Item {
         onNoteEditRequested: (id, note, colorKey, excerpt, location) => notePopup.openForEdit(id, note, colorKey, excerpt, location)
         onPdfToolsRequested: { root.closePanel(); pdfTools.open() }
         onCheckUpdatesRequested: root.checkUpdatesRequested()
+        onSettingsRequested: root.settingsRequested(0)
         onAnnotationDeleteRequested: (id) => clearInkPopup.confirm(id)
     }
 
@@ -2118,7 +2165,7 @@ Item {
                     text: "继续编辑"
                     primary: false
                     compact: true
-                    onClicked: { marginConflict.close(); root.marginOpen = true; marginText.forceActiveFocus() }
+                    onClicked: { marginConflict.close(); root.lookupTab = false; root.marginOpen = true; marginText.forceActiveFocus() }
                 }
                 PillButton {
                     text: "另存草稿"
@@ -2359,7 +2406,7 @@ Item {
     // PDF page thumbnails panel.
     Rectangle {
         id: thumbPanel
-        visible: root.thumbOpen && reader.hasFixedText
+        visible: root.thumbOpen && reader.fixedLayout
         z: 38
         anchors.left: parent.left
         anchors.leftMargin: 14
@@ -2367,9 +2414,9 @@ Item {
         anchors.topMargin: 8
         anchors.bottom: bottomBar.top
         anchors.bottomMargin: 12
-        width: 176
-        radius: 16
-        color: root.tc.dark ? "#F21B2027" : "#F8FFFCF6"
+        width: Math.min(library.preferences.thumbnailWidth, root.width * 0.38)
+        radius: 13
+        color: root.tc.paper
         border.width: 1
         border.color: root.tc.paperEdge
 
@@ -2380,13 +2427,15 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Text {
-                    text: "页面缩略图"
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: (reader.currentPage + 1) + "  /  " + reader.totalPages
                     color: root.tc.text
                     font.family: Theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: 14
                     font.weight: Font.DemiBold
                 }
-                Item { Layout.fillWidth: true }
+
                 IconButton {
                     icon: "x"
                     buttonSize: 26
@@ -2403,8 +2452,9 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                spacing: 8
-                model: reader.fixedLayout ? reader.totalPages : 0
+                spacing: 10
+                ScrollBar.vertical: ScrollBar { width: 5 }
+                model: thumbPanel.visible ? reader.totalPages : 0
                 currentIndex: reader.currentPage
                 function revealPage() {
                     if (root.thumbOpen && currentIndex >= 0 && currentIndex < count)
@@ -2414,18 +2464,18 @@ Item {
                 delegate: Rectangle {
                     readonly property bool isCurrent: index >= reader.currentPage && index < reader.currentPage + reader.spreadStep
                     objectName: "thumbnail_" + index
-                    width: thumbList.width
-                    height: thumbImage.height + 22
+                    width: thumbList.width - 6
+                    height: thumbImage.height + 34
                     radius: 8
-                    color: isCurrent ? root.accentTint : "transparent"
-                    border.width: isCurrent ? 1.5 : 1
+                    color: isCurrent ? root.accentTint : thumbHit.containsMouse ? root.softHover : "transparent"
+                    border.width: isCurrent ? 1.5 : 0
                     border.color: isCurrent ? root.tc.accent : root.tc.paperEdge
                     Image {
                         id: thumbImage
                         anchors.horizontalCenter: parent.horizontalCenter
-                        y: 4
-                        width: Math.min(parent.width - 10, 116)
-                        height: Math.round(width * 1.38)
+                        y: 8
+                        width: parent.width - 16
+                        height: Math.round(width * (sourceSize.width > 0 ? Math.min(2.2, Math.max(0.45, sourceSize.height / sourceSize.width)) : 1.38))
                         fillMode: Image.PreserveAspectFit
                         asynchronous: true
                         cache: true
@@ -2433,20 +2483,22 @@ Item {
                             if (!thumbPanel.visible) return ""
                             // Invalidate the thumbnail binding on view changes.
                             var view = [reader.bookId, reader.rotation, reader.cropMargins, reader.pdfDark]
-                            return reader.pdfThumbnail(index, 110)
+                            return reader.pdfThumbnail(index, Math.round(width * 1.35))
                         }
                     }
                     Text {
                         anchors.bottom: parent.bottom
-                        anchors.bottomMargin: 2
+                        anchors.bottomMargin: 5
                         anchors.horizontalCenter: parent.horizontalCenter
                         text: index + 1
                         color: isCurrent ? root.tc.accent : root.tc.muted
                         font.family: Theme.uiFont
-                        font.pixelSize: 10
+                        font.pixelSize: 12
                         font.weight: isCurrent ? Font.DemiBold : Font.Normal
                     }
                     MouseArea {
+                        id: thumbHit
+                        hoverEnabled: true
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: reader.jumpToPage(index)
@@ -2456,7 +2508,7 @@ Item {
         }
     }
 
-    // Password prompt for protected PDF files.
+    // Only the open reader receives a password. Never persist it.
     Popup {
         id: passwordPopup
         width: 380
@@ -2483,7 +2535,7 @@ Item {
             anchors.margins: 20
             spacing: 12
             Text {
-                text: "此 PDF 受密码保护"
+                text: reader.isPdf ? "此 PDF 受密码保护" : "此漫画受密码保护"
                 color: root.tc.text
                 font.family: Theme.displayFont
                 font.pixelSize: 18
@@ -2491,7 +2543,7 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                text: reader.errorMessage.indexOf("不正确") >= 0 ? reader.errorMessage
+                text: reader.errorMessage.length > 0 ? reader.errorMessage
                                                                  : "请输入打开密码，仅用于本地解锁，不会被保存或上传"
                 color: root.tc.muted
                 font.family: Theme.uiFont
@@ -2535,7 +2587,7 @@ Item {
                         if (reader.unlockPdf(pwdField.text)) {
                             passwordPopup.close()
                             pwdField.text = ""
-                            root.toast("PDF 已解锁", "check")
+                            root.toast(reader.isPdf ? "PDF 已解锁" : "漫画已打开", "check")
                         } else {
                             pwdField.selectAll()
                             pwdField.forceActiveFocus()
@@ -2612,197 +2664,127 @@ Item {
         }
     }
 
-    // Right-hand margin notebook: translation results, lined typing area and freehand drawing.
+    // The notebook and translation use the full pane independently.
     Rectangle {
         id: marginPanel
         objectName: "marginPanel"
         visible: root.marginOpen && reader.hasBook
         z: 45
-        anchors.right: parent.right
-        anchors.rightMargin: 10
-        anchors.top: topBar.bottom
-        anchors.topMargin: 6
-        anchors.bottom: bottomBar.top
-        anchors.bottomMargin: 8
-        width: root.compactPane ? Math.min(330, root.width - 48) : Math.min(352, root.width * 0.36)
-        radius: 16
-        color: root.tc.dark ? "#F51E232B" : "#FAFFFCF5"
-        border.width: 1
+        anchors { right: parent.right; top: topBar.bottom; bottom: bottomBar.top; margins: 10 }
+        width: Math.min(library.preferences.marginWidth, root.compactPane ? root.width - 38 : root.width * 0.40)
+        radius: 14
+        color: root.tc.paper
         border.color: root.tc.paperEdge
-
         ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: 12
-            spacing: 8
-
+            anchors { fill: parent; margins: marginPanel.width < 310 ? 12 : 16 }
+            spacing: marginPanel.height < 400 ? 6 : 11
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
-                Icon { name: "languages"; size: 16; color: root.tc.accent }
-                Text {
-                    text: "边注 · 划词与笔记"
-                    color: root.tc.text
-                    font.family: Theme.uiFont
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 38
+                    color: root.alpha(root.tc.accent, root.tc.dark ? .17 : .08)
+                    radius: 10
+                    RowLayout {
+                        anchors { fill: parent; margins: 3 }
+                        spacing: 2
+                        Repeater {
+                            model: ["查词翻译", "本书边注"]
+                            delegate: AbstractButton {
+                                id: tab
+                                required property int index
+                                required property string modelData
+                                objectName: index === 0 ? "lookupPageTab" : "marginPageTab"
+                                readonly property bool selected: root.lookupTab === (index === 0)
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Accessible.role: Accessible.PageTab
+                                Accessible.name: modelData
+                                Accessible.selected: selected
+                                onClicked: {
+                                    root.lookupTab = index === 0
+                                    if (root.lookupTab && !reader.lookupVisible) lookupPane.focusQuery()
+                                }
+                                contentItem: RowLayout {
+                                    spacing: 6
+                                    Item { Layout.fillWidth: true }
+                                    Icon { name: tab.index === 0 ? "languages" : "feather"; size: 15; color: tab.selected ? root.tc.accent : root.tc.muted }
+                                    Text {
+                                        text: tab.modelData
+                                        color: tab.selected ? root.tc.accent : root.tc.text
+                                        font { family: Theme.uiFont; pixelSize: 13; weight: tab.selected ? Font.DemiBold : Font.Normal }
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                }
+                                background: Rectangle {
+                                    color: tab.selected ? root.tc.paper : "transparent"
+                                    radius: 8
+                                    border.width: tab.visualFocus ? 1 : 0
+                                    border.color: root.tc.accent
+                                }
+                                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            }
+                        }
+                    }
                 }
-                Item { Layout.fillWidth: true }
                 IconButton {
-                    icon: "x"
-                    buttonSize: 28
-                    iconSize: 14
-                    iconColor: root.tc.muted
+                    icon: "x"; buttonSize: 28; iconSize: 16; iconColor: root.tc.muted
                     hoverBg: root.softHover
                     tooltip: "关闭边注栏 (Esc)"
-                    onClicked: { root.marginOpen = false; reader.closeLookup() }
+                    onClicked: root.marginOpen = false
                 }
             }
-
-            // Translation / dictionary result card.
-            Rectangle {
-                Layout.fillWidth: true
-                visible: reader.lookupVisible
-                Layout.preferredHeight: lookupCol.implicitHeight + 20
-                radius: 10
-                color: root.tc.dark ? "#2A303A" : "#FFFFFF"
-                border.width: 1
-                border.color: root.alpha(root.tc.accent, 0.35)
-                ColumnLayout {
-                    id: lookupCol
-                    anchors.fill: parent
-                    anchors.margins: 10
-                    spacing: 4
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Text {
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                            text: reader.lookupQuery
-                            textFormat: Text.PlainText
-                            color: root.tc.accent
-                            font.family: Theme.displayFont
-                            font.pixelSize: 17
-                            font.weight: Font.DemiBold
-                        }
-                        Item { Layout.fillWidth: true }
-                        Text {
-                            visible: reader.lookupLoading
-                            text: "查询中…"
-                            color: root.tc.muted
-                            font.family: Theme.uiFont
-                            font.pixelSize: 11
-                        }
-                        Rectangle {
-                            width: 46
-                            height: 24
-                            radius: 8
-                            color: insMouse.containsMouse ? root.accentTint : "transparent"
-                            border.width: 1
-                            border.color: root.tc.paperEdge
-                            Text {
-                                anchors.centerIn: parent
-                                text: "记入"
-                                color: root.tc.text
-                                font.family: Theme.uiFont
-                                font.pixelSize: 11
-                                font.weight: Font.DemiBold
-                            }
-                            MouseArea {
-                                id: insMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.appendLookupToNote()
-                            }
-                        }
-                        IconButton {
-                            icon: "x"
-                            buttonSize: 24
-                            iconSize: 12
-                            iconColor: root.tc.muted
-                            hoverBg: root.softHover
-                            tooltip: "收起翻译结果"
-                            onClicked: reader.closeLookup()
-                        }
-                    }
-                    Flickable {
-                        Layout.fillWidth: true
-                        id: resultScroll
-                        Layout.preferredHeight: Math.min(resultText.implicitHeight, Math.max(34, Math.min(196, marginPanel.height * 0.26)))
-                        clip: true
-                        contentHeight: resultText.implicitHeight
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar {}
-                        Text {
-                            id: resultText
-                            width: resultScroll.width - 10
-                            text: reader.lookupResult
-                            textFormat: Text.PlainText
-                            color: reader.lookupLoading ? root.tc.muted : root.tc.text
-                            font.family: Theme.uiFont
-                            font.pixelSize: 12
-                            lineHeight: 1.4
-                            wrapMode: Text.Wrap
-                            onTextChanged: resultScroll.contentY = 0
-                        }
-                    }
-                }
-            }
-            Text {
-                Layout.fillWidth: true
-                visible: !reader.lookupVisible
-                text: "选中文字后点「译」或按 " + root.keySeq("lookup", "D") + "。翻译结果显示在这里，可记到下方横线纸。"
-                color: root.tc.muted
-                font.family: Theme.uiFont
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-            }
-
-            // Lined typing area.
-            Rectangle {
+            LookupPane {
+                id: lookupPane
+                engine: root.reader
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: 54
-                radius: 10
-                color: root.tc.dark ? "#1B2027" : "#FFFDF8"
-                border.width: 1
-                border.color: root.tc.paperEdge
-                Canvas {
-                    id: textLines
-                    anchors.fill: parent
-                    onPaint: {
-                        var ctx = getContext("2d")
-                        ctx.clearRect(0, 0, width, height)
-                        ctx.strokeStyle = root.alpha(root.tc.muted, 0.28)
-                        ctx.lineWidth = 1
-                        for (var y = 26; y < height; y += 26) {
-                            ctx.beginPath()
-                            ctx.moveTo(8, y + 0.5)
-                            ctx.lineTo(width - 8, y + 0.5)
-                            ctx.stroke()
-                        }
-                    }
-                    onWidthChanged: requestPaint()
-                    onHeightChanged: requestPaint()
+                visible: root.lookupTab
+                onInsertRequested: root.appendLookupToNote()
+                onSettingsRequested: root.settingsRequested(1)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !root.lookupTab
+                spacing: 6
+                Text {
+                    Layout.fillWidth: true
+                    text: "随书笔记"
+                    font { family: Theme.uiFont; pixelSize: 13; weight: Font.DemiBold }
+                    color: root.tc.text
                 }
+                Icon { name: "circle_check"; size: 13; color: root.tc.accent; visible: !root.marginDirty }
+                Text {
+                    text: root.marginDirty ? "待保存" : "已自动保存"
+                    font { family: Theme.uiFont; pixelSize: 11 }
+                    color: root.tc.muted
+                }
+            }
+            Rectangle {
+                visible: !root.lookupTab
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 48
+                radius: 10
+                color: root.tc.dark ? Qt.lighter(root.tc.paper, 1.15) : "#9FFFFFFF"
+                border.color: marginText.activeFocus ? root.tc.accent : root.tc.paperEdge
                 ScrollView {
-                    anchors.fill: parent
-                    anchors.margins: 6
+                    anchors { fill: parent; margins: 9 }
+                    clip: true
                     TextArea {
                         id: marginText
                         objectName: "marginText"
                         textFormat: TextEdit.PlainText
                         color: root.tc.text
-                        placeholderText: "在这里打字记笔记…（自动保存到本书）"
+                        placeholderText: "写下想法，或从查词页记入释义…"
                         placeholderTextColor: root.tc.muted
                         font.family: Theme.uiFont
-                        font.pixelSize: 13
+                        font.pixelSize: library.preferences.marginFont
                         wrapMode: TextEdit.Wrap
                         selectByMouse: true
                         background: null
-                        padding: 0
-                        leftPadding: 2
-                        topPadding: 1
+                        padding: 2
                         onTextChanged: {
                             if (!root.marginLoading) {
                                 root.marginDirty = true
@@ -2815,6 +2797,7 @@ Item {
 
             // Drawing toolbar.
             RowLayout {
+                visible: !root.lookupTab
                 Layout.fillWidth: true
                 spacing: 6
                 Rectangle {
@@ -2865,7 +2848,7 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 Text {
-                    text: "在横线纸上手写"
+                    text: "手绘区"
                     visible: marginPanel.width > 310
                     color: root.tc.muted
                     font.family: Theme.uiFont
@@ -2896,22 +2879,19 @@ Item {
             }
             Canvas {
                 id: marginCanvas
+                visible: !root.lookupTab
+                onVisibleChanged: if (visible) requestPaint()
                 objectName: "marginSketch"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(186, Math.max(54, marginPanel.height * (reader.lookupVisible ? 0.21 : 0.29)))
+                Layout.preferredHeight: Math.min(230, Math.max(60, marginPanel.height * 0.30))
                 onPaint: {
                     var ctx = getContext("2d")
                     ctx.clearRect(0, 0, width, height)
-                    ctx.fillStyle = root.tc.dark ? "#1B2027" : "#FFFDF8"
+                    ctx.fillStyle = root.tc.dark ? Qt.lighter(root.tc.paper, 1.14) : "#99FFFFFF"
                     ctx.fillRect(0, 0, width, height)
-                    ctx.strokeStyle = root.alpha(root.tc.muted, 0.28)
-                    ctx.lineWidth = 1
-                    for (var y = 26; y < height; y += 26) {
-                        ctx.beginPath()
-                        ctx.moveTo(8, y + 0.5)
-                        ctx.lineTo(width - 8, y + 0.5)
-                        ctx.stroke()
-                    }
+                    ctx.fillStyle = root.alpha(root.tc.muted, .33)
+                    for (var y = 10; y < height; y += 16)
+                        for (var x = 10; x < width; x += 16) ctx.fillRect(x, y, 1.5, 1.5)
                     ctx.lineCap = "round"
                     ctx.lineJoin = "round"
                     for (var i = 0; i < root.marginStrokes.length; ++i) {

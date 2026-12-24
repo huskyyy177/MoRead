@@ -14,6 +14,8 @@ Item {
     signal searchMatchRequested(string bookId, string query, int chapter)
     signal importRequested(var urls, bool linked, bool openFirst)
     signal checkUpdatesRequested()
+    signal settingsRequested()
+    function openDictionary() { root.ftsOpen = false; study.open(2) }
     property bool updateOpen: false
     signal toast(string message, string iconName)
 
@@ -214,7 +216,7 @@ Item {
 
     readonly property var hero: library.heroBook && library.heroBook.id !== undefined ? library.heroBook : ({})
     readonly property bool compact: width < 1070
-    readonly property bool hasHero: height >= 690 && !batchMode && library.tagFilter.length === 0 && collection === "all" && formatFilter === "all"
+    readonly property bool hasHero: library.preferences.showContinue && height >= 690 && !batchMode && library.tagFilter.length === 0 && collection === "all" && formatFilter === "all"
                                         && library.searchQuery.length === 0 && library.totalCount > 0
                                         && hero.id !== undefined
     readonly property var collection: library.collection
@@ -241,12 +243,16 @@ Item {
     function headerTitle() {
         if (batchMode) return "批量管理"
         if (library.tagFilter.length) return "标签 · " + library.tagFilter
+        if (library.collection === "reading") return "正在读"
+        if (library.collection === "finished") return "已读完"
         if (library.collection === "recent") return "最近阅读"
         if (library.collection === "favorites") return "我的收藏"
         return library.collection === "all" ? "我的书架" : library.collection
     }
 
     function headerEyebrow() {
+        if (library.collection === "reading") return "READING  ·  正在读"
+        if (library.collection === "finished") return "FINISHED  ·  已读完"
         if (library.collection === "recent") return "RECENT  ·  最近阅读"
         if (library.collection === "favorites") return "FAVORITES  ·  我的收藏"
         return "LIBRARY  ·  我的书架"
@@ -293,7 +299,9 @@ Item {
 
     Sidebar {
         id: sidebar
-        width: root.compact ? 184 : 232
+        width: library.preferences.compactShelf ? 69 : (root.compact ? 184 : 226)
+        onSettingsRequested: root.settingsRequested()
+        onDictionaryRequested: root.openDictionary()
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom

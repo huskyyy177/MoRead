@@ -8,6 +8,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QDomDocument>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPdfWriter>
 #include <QRegularExpression>
 #include <QSvgRenderer>
@@ -37,6 +38,82 @@ qreal dimension(QString spec, qreal total, qreal fallback, qreal em = 16.)
 }
 using namespace Qt::StringLiterals;
 
+QPointF position(const QString &text, QSizeF size)
+{
+    auto args = text.simplified().split(u' ', Qt::SkipEmptyParts);
+    if (args.value(0) == u"top" || args.value(0) == u"bottom") {
+        if (args.size() == 1) args.prepend(u"center"_s);
+        else args.swapItemsAt(0, 1);
+    }
+    const auto axis = [](const QString &spec, qreal length) {
+        if (spec == u"top" || spec == u"left") return 0.;
+        if (spec == u"bottom" || spec == u"right") return length;
+        return dimension(spec, length, length / 2);
+    };
+    return {axis(args.value(0), size.width()), axis(args.value(1), size.height())};
+}
+
+QTransform elementTransform(const QString &spec, const QString &origin, const QRectF &box, bool svg)
+{
+    if (spec.isEmpty() || spec == u"none") return {};
+    static const QRegularExpression function(uR"((\w+)\s*\(([^()]*)\))"_s);
+    auto it = function.globalMatch(spec.toLower());
+    const auto pivot = svg && origin.isEmpty() ? QPointF() : box.topLeft() + position(origin, box.size());
+    QTransform transform;
+    transform.translate(pivot.x(), pivot.y());
+    int count = 0;
+    while (it.hasNext() && ++count <= 24) {
+        auto m = it.next();
+        auto name = m.captured(1);
+        auto args = m.captured(2).replace(u',', u' ').simplified().split(u' ', Qt::SkipEmptyParts);
+        if (args.isEmpty()) continue;
+        const auto x = dimension(args.first(), box.width(), 0.);
+        const auto y = dimension(args.value(1), box.height(), 0.);
+        if (name == u"translate" || name == u"translate3d") transform.translate(x, y);
+        else if (name == u"translatex") transform.translate(x, 0);
+        else if (name == u"translatey") transform.translate(0, dimension(args.first(), box.height(), 0));
+        else if (name == u"scale") transform.scale(x, args.size() < 2 ? x : y);
+        else if (name == u"scalex") transform.scale(x, 1);
+        else if (name == u"scaley") transform.scale(1, x);
+        else if (name == u"rotate" || name == u"rotatez") {
+            auto angle = args.first();
+            qreal coefficient = 1;
+            if (angle.endsWith(u"deg")) angle.chop(3);
+            else if (angle.endsWith(u"rad")) { angle.chop(3); coefficient = 180. / 3.141592653589793; }
+            else if (angle.endsWith(u"turn")) { angle.chop(4); coefficient = 360; }
+            const QPointF center(args.size() == 3 ? y : 0, dimension(args.value(2), 0, 0));
+            transform.translate(center.x(), center.y());
+            transform.rotate(dimension(angle, 0, 0) * coefficient);
+            transform.translate(-center.x(), -center.y());
+        } else if (name == u"matrix" && args.size() == 6) {
+            transform = QTransform(x, y, dimension(args.at(2), 0, 0), dimension(args.at(3), 0, 0),
+                                   dimension(args.at(4), 0, 0), dimension(args.at(5), 0, 0)) * transform;
+        }
+    }
+    transform.translate(-pivot.x(), -pivot.y());
+    return transform;
+}
+
+QRectF svgBox(const QDomElement &element)
+{
+    const auto values = element.attribute(u"viewBox"_s).replace(u',', u' ').simplified().split(u' ');
+    if (values.size() != 4) return {};
+    QRectF rect(dimension(values[0], 0, 0), dimension(values[1], 0, 0),
+                dimension(values[2], 0, 0), dimension(values[3], 0, 0));
+    return rect.width() >= .01 && rect.height() >= .01 ? rect : QRectF();
+}
+
+QTransform mapViewport(const QRectF &view, const QRectF &box, const QString &aspect)
+{
+    const auto mode = aspect.trimmed().toLower();
+    qreal sx = box.width() / view.width(), sy = box.height() / view.height();
+    if (mode != u"none") sx = sy = mode.contains(u"slice") ? qMax(sx, sy) : qMin(sx, sy);
+    const qreal ax = mode.contains(u"xmin") ? 0 : mode.contains(u"xmax") ? 1 : .5;
+    const qreal ay = mode.contains(u"ymin") ? 0 : mode.contains(u"ymax") ? 1 : .5;
+    return QTransform(sx, 0, 0, sy, box.x() + (box.width() - view.width() * sx) * ax - view.x() * sx,
+                      box.y() + (box.height() - view.height() * sy) * ay - view.y() * sy);
+}
+
 class PageText final : public QTextDocument {
     QVariant loadResource(int, const QUrl &) override { return {}; }
 public:
@@ -46,6 +123,10 @@ public:
         setDocumentMargin(0);
         setLayoutEnabled(false);
         QFont base;
+        // On systems with no platform default (e.g. offscreen on Windows),
+        // the first installed face can be an ultra-condensed display font.
+        // PDFium may split each glyph onto its own line with that fallback.
+        base.setFamilies({u"Arial"_s, u"Liberation Sans"_s, u"Microsoft YaHei UI"_s, u"Noto Sans"_s});
         base.setPixelSize(qRound(item.fontSize));
         setDefaultFont(base);
         setHtml(item.html);
@@ -94,7 +175,7 @@ QByteArray staticShapes(const QDomElement &root)
         for (int i = 0; i < attrs.size(); ++i) {
             const auto key = attrs.item(i).nodeName();
             const auto value = attrs.item(i).nodeValue();
-            if (!attributes.contains(key)) continue;
+            if (!attributes.contains(key) || (level == 0 && (key == u"opacity" || key == u"transform"))) continue;
             if (value.contains(u"url(", Qt::CaseInsensitive) && !value.startsWith(u"url(#")) continue;
             dest.setAttribute(key, value);
         }
@@ -117,6 +198,8 @@ public:
     {
         if (url.startsWith(QStringLiteral("data:image/")) && opts.imageBytesSink && url.contains(QStringLiteral(";base64,")))
             return opts.imageBytesSink(QByteArray::fromBase64(url.section(QLatin1Char(','), 1).toLatin1()));
+        if (url.startsWith(u"mread-asset:/") && opts.imageResolver)
+            return opts.imageResolver(cleanZipPath(url.mid(13)));
         if (url.isEmpty() || url.contains(QLatin1Char(':')) || !opts.imageResolver) return {};
         return opts.imageResolver(joinZipPath(opts.baseDir, url));
     }
@@ -173,7 +256,8 @@ public:
         return text;
     }
 
-    qreal place(const QDomElement &e, const QRectF &container, qreal flow, qreal em, QColor ink, int z, int depth)
+    qreal place(const QDomElement &e, const QRectF &parent, qreal flow, qreal em, QColor ink, int z, int depth,
+                QTransform inherited = {}, qreal opacity = 1, QPolygonF clip = {}, bool withinSvg = false, QRectF containingBlock = {})
     {
         if (depth > 64 || page.items.size() >= 16000) return 0.;
         auto tag = localTagName(e.tagName());
@@ -184,17 +268,38 @@ public:
             const auto name = QString::fromLatin1(key);
             return props.values.value(name, e.attribute(name));
         };
-        const bool absolute = positioned(props)
+        const bool svgRoot = tag == u"svg";
+        const bool absolute = (withinSvg && !svgRoot) || positioned(props)
                            || tag == QStringLiteral("image") || tag == QStringLiteral("text");
+        // An absolutely positioned descendant uses the nearest positioned
+        // ancestor. A paragraph in normal flow does not establish a new origin.
+        if (containingBlock.isEmpty()) containingBlock = QRectF(QPointF(), page.viewport);
+        const auto container = absolute && !withinSvg && positioned(props)
+            ? (value("position") == u"fixed" ? QRectF(QPointF(), page.viewport) : containingBlock) : parent;
         const auto w = container.width(), h = container.height();
         const auto left = dimension(value("left"), w, dimension(value("x"), w, 0), em);
         const auto top = dimension(value("top"), h, dimension(value("y"), h, absolute ? 0 : flow), em);
-        const auto width = dimension(value("width"), w, w - left, em);
-        const auto height = dimension(value("height"), h, h - top, em);
+        const auto width = dimension(value("width"), w, w - left - dimension(value("right"), w, 0, em), em);
+        const auto height = dimension(value("height"), h, h - top - dimension(value("bottom"), h, 0, em), em);
         const auto x = value("right").isEmpty() ? left : w - width - dimension(value("right"), w, 0);
         const auto y = value("bottom").isEmpty() ? top : h - height - dimension(value("bottom"), h, 0);
         const QRectF rect(container.x() + x, container.y() + y, width, height);
         if (width <= 0 || height <= 0) return 0.;
+        auto transformSpec = value("transform");
+        if (transformSpec.isEmpty()) transformSpec = value("-webkit-transform");
+        auto origin = value("transform-origin");
+        if (origin.isEmpty()) origin = value("-webkit-transform-origin");
+        const auto transform = elementTransform(transformSpec, origin, rect, withinSvg) * inherited;
+        if (!transform.isInvertible() || qAbs(transform.m11()) > 10000 || qAbs(transform.m12()) > 10000
+            || qAbs(transform.m21()) > 10000 || qAbs(transform.m22()) > 10000
+            || qAbs(transform.dx()) > 1.e8 || qAbs(transform.dy()) > 1.e8) return 0.;
+        opacity *= qBound(0., dimension(value("opacity"), 1, 1), 1.);
+        if (!opacity) return 0.;
+        if (value("overflow") == u"hidden" || value("overflow") == u"clip" || (svgRoot && value("overflow") != u"visible")) {
+            const auto bounds = transform.map(QPolygonF(rect));
+            clip = clip.isEmpty() ? bounds : clip.intersected(bounds);
+            if (clip.isEmpty()) return 0.;
+        }
         if (value("z-index").toInt() != 0) z = value("z-index").toInt();
         const bool heading = tag.size() == 2 && tag.front() == QLatin1Char('h') && tag.back().isDigit();
         const auto px = qBound(3., dimension(value("font-size"), em, heading ? em * 1.65 : em, em), 720.);
@@ -203,7 +308,7 @@ public:
         auto bg = value("background-color");
         if (bg.isEmpty()) bg = value("background");
         const QColor paper(CssLite::reflowValue(u"background-color"_s, bg));
-        if (tag == QStringLiteral("body") && paper.isValid()) page.paper = paper;
+        if (tag == QStringLiteral("body") && paper.isValid() && opacity >= 1) page.paper = paper;
         FixedNode item;
         item.rect = rect;
         item.ink = ink;
@@ -212,9 +317,9 @@ public:
         item.fontSize = px;
         item.z = z;
         item.background = paper;
-        const auto rot = value("transform");
-        static const QRegularExpression rotate(QStringLiteral(R"(rotate\(\s*(-?[0-9.]+)deg\))"));
-        item.rotation = rotate.match(rot).captured(1).toDouble();
+        item.transform = transform;
+        item.opacity = opacity;
+        item.clip = clip;
         const auto img = tag == QStringLiteral("img") || tag == QStringLiteral("image");
         if (img) item.image = image(attr(e, tag == QStringLiteral("img") ? QStringLiteral("src") : QStringLiteral("href")));
         else {
@@ -223,6 +328,15 @@ public:
             if (source.isEmpty()) source = value("background");
             const auto match = url.match(source);
             if (match.hasMatch()) item.image = image(match.captured(1));
+        }
+        if (!item.image.isEmpty()) {
+            auto fit = img ? value("object-fit") : value("background-size");
+            if (fit.isEmpty() && !img && value("background").contains(u"cover")) fit = u"cover"_s;
+            if (fit == u"cover" || value("preserveAspectRatio").contains(u"slice"))
+                item.fit = Qt::KeepAspectRatioByExpanding;
+            else if (fit == u"fill" || fit == u"100% 100%" || value("preserveAspectRatio") == u"none")
+                item.fit = Qt::IgnoreAspectRatio;
+            item.alignment = position(img ? value("object-position") : value("background-position"), QSizeF(1, 1));
         }
         const auto content = tag == u"math" ? xmlMathMarkup(e) : markup(e).trimmed();
         if (!content.isEmpty()) {
@@ -246,6 +360,15 @@ public:
             measure.prepare(item);
             used = measure.size().height();
         }
+        if (positioned(props) || value("position") == u"relative" || !transformSpec.isEmpty())
+            containingBlock = rect;
+        auto childBox = rect;
+        auto childTransform = transform;
+        if (svgRoot) {
+            const auto view = svgBox(e);
+            childBox = view.isEmpty() ? QRectF(QPointF(), rect.size()) : view;
+            childTransform = mapViewport(childBox, rect, value("preserveAspectRatio")) * transform;
+        }
         for (auto c = e.firstChildElement(); !c.isNull(); c = c.nextSiblingElement()) {
             const auto ct = localTagName(c.tagName());
             if ((ct == u"span" || ct == u"math") && !positioned(style(c))) continue;
@@ -253,7 +376,7 @@ public:
                 ct == QStringLiteral("div") || ct == QStringLiteral("span") || ct == u"math" || ct == QStringLiteral("section") || ct == QStringLiteral("text") ||
                 ct == QStringLiteral("figure") || ct == QStringLiteral("g") || ct == QStringLiteral("main") || ct == QStringLiteral("article")
                 || (ct.startsWith(QLatin1Char('h')) && ct.size() == 2))
-                used += place(c, rect, used, px, ink, z, depth + 1);
+                used += place(c, childBox, used, px, ink, z, depth + 1, childTransform, opacity, clip, withinSvg || svgRoot, containingBlock);
         }
         return absolute ? 0 : (img || !value("height").isEmpty() ? height : used);
     }
@@ -273,11 +396,9 @@ FixedPage layoutFixedPage(const QString &source, const HtmlConvertOptions &optio
     auto root = doc.documentElement();
     qreal width = dimension(root.attribute(QStringLiteral("width")), 0, 0);
     qreal height = dimension(root.attribute(QStringLiteral("height")), 0, 0);
-    const auto viewBox = root.attribute(QStringLiteral("viewBox")).simplified().split(QLatin1Char(' '));
-    if (viewBox.size() == 4) {
-        width = viewBox.at(2).toDouble();
-        height = viewBox.at(3).toDouble();
-    }
+    const auto viewBox = svgBox(root);
+    if (width <= 0) width = viewBox.width();
+    if (height <= 0) height = viewBox.height();
     const auto metas = doc.elementsByTagName(QStringLiteral("meta"));
     for (int i = 0; i < metas.size(); ++i) {
         const auto m = metas.at(i).toElement();
@@ -333,18 +454,25 @@ QByteArray printFixedPages(const BookData &book)
             p.fillRect(QRectF({}, page.viewport), page.paper);
             for (const auto &item : page.items) {
                 p.save();
-                p.translate(item.rect.center());
-                p.rotate(item.rotation);
-                p.translate(-item.rect.width() * .5, -item.rect.height() * .5);
+                if (!item.clip.isEmpty()) {
+                    QPainterPath clip;
+                    clip.addPolygon(item.clip);
+                    p.setClipPath(clip, Qt::IntersectClip);
+                }
+                p.setWorldTransform(item.transform, true);
+                p.translate(item.rect.topLeft());
+                p.setOpacity(item.opacity);
                 const QRectF r(QPointF(), item.rect.size());
-                p.setClipRect(r);
+                p.setClipRect(r, Qt::IntersectClip);
                 if (item.background.isValid()) p.fillRect(r, item.background);
                 if (!item.image.isEmpty()) {
                     auto key = item.image.section(QLatin1Char('/'), -1);
                     const auto image = QImage::fromData(book.resources.value(key));
                     if (!image.isNull()) {
-                        const auto scaled = QSizeF(image.size()).scaled(r.size(), Qt::KeepAspectRatio);
-                        p.drawImage(QRectF(QPointF((r.width() - scaled.width()) / 2, (r.height() - scaled.height()) / 2), scaled), image);
+                        const auto scaled = QSizeF(image.size()).scaled(r.size(), item.fit);
+                        const QPointF topLeft((r.width() - scaled.width()) * item.alignment.x(),
+                                              (r.height() - scaled.height()) * item.alignment.y());
+                        p.drawImage(QRectF(topLeft, scaled), image);
                     }
                 }
                 if (!item.vectorArt.isEmpty()) {

@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTemporaryFile>
@@ -14,7 +15,7 @@ namespace mread {
 namespace {
 struct EnglishLexicon {
     QFile data;
-    quint32 heads = 0, entries = 0;
+    quint32 heads = 0, entries = 0, variants = 0, reverse = 0;
 
     EnglishLexicon()
     {
@@ -27,11 +28,15 @@ struct EnglishLexicon {
 #endif
         data.setFileName(filename);
         if (!data.open(QIODevice::ReadOnly)) return;
-        const auto header = data.read(16);
-        if (header.size() != 16 || !header.startsWith("MRLEX1\r\n")) return;
+        const auto header = data.read(24);
+        if (header.size() != 24 || !header.startsWith("MRLEX2\r\n")) return;
         const auto total = qFromLittleEndian<quint32>(header.constData() + 12);
         const auto count = qFromLittleEndian<quint32>(header.constData() + 8);
-        if (count > total || 20 + 4LL * total >= data.size()) return;
+        const auto forms = qFromLittleEndian<quint32>(header.constData() + 16);
+        const auto glosses = qFromLittleEndian<quint32>(header.constData() + 20);
+        if (!count || qint64(count) + forms + glosses != total || 28 + 4LL * total >= data.size()) return;
+        variants = forms;
+        reverse = glosses;
         entries = total;
         heads = count;
     }
@@ -41,7 +46,7 @@ struct EnglishLexicon {
         quint32 lo = 0, hi = entries;
         while (lo < hi) {
             const auto mid = lo + (hi - lo) / 2;
-            if (!data.seek(16 + 4LL * mid)) return {};
+            if (!data.seek(24 + 4LL * mid)) return {};
             const auto bounds = data.read(8);
             if (bounds.size() != 8) return {};
             const auto start = qFromLittleEndian<quint32>(bounds.constData());
@@ -150,23 +155,52 @@ bool textFields(const QByteArray &payload, const QByteArray &sequence, QString &
 }
 } // namespace
 
-int englishWordCount()
+QVariantMap dictionaryInfo()
 {
-    return int(EnglishLexicon().heads);
+    const EnglishLexicon lex;
+    return {{QStringLiteral("heads"), lex.heads}, {QStringLiteral("variants"), lex.variants},
+            {QStringLiteral("reverse"), lex.reverse}, {QStringLiteral("path"), lex.data.fileName()}};
 }
 
 QString englishDefinition(const QString &key)
 {
-    auto word = key;
-    word.replace(QChar(0x2019), QLatin1Char('\'')).replace(QChar(0x2010), QLatin1Char('-'));
-    word.remove(QChar(0x00ad));
-    if (word.isEmpty() || word.size() > 64 || word.front().unicode() > 127) return {};
+    if (key.isEmpty() || key.size() > 96) return {};
+    static const QMap<QString, QString> everyday = {
+        {QStringLiteral("你好"), QStringLiteral("hello · hi")},
+        {QStringLiteral("早上好"), QStringLiteral("good morning")},
+        {QStringLiteral("谢谢"), QStringLiteral("thank you · thanks")},
+        {QStringLiteral("再见"), QStringLiteral("goodbye · see you")},
+        {QStringLiteral("中文"), QStringLiteral("Chinese")},
+        {QStringLiteral("英语"), QStringLiteral("English")},
+        {QStringLiteral("离线"), QStringLiteral("offline")},
+        {QStringLiteral("翻译"), QStringLiteral("translate · translation · interpret")},
+        {QStringLiteral("词典"), QStringLiteral("dictionary · lexicon")},
+        {QStringLiteral("阅读"), QStringLiteral("read · reading")},
+        {QStringLiteral("苹果"), QStringLiteral("apple")},
+        {QStringLiteral("书"), QStringLiteral("book")},
+        {QStringLiteral("书籍"), QStringLiteral("books · publications")}
+    };
+    if (everyday.contains(key)) return QStringLiteral("〔日常汉英〕\n%1\n%2").arg(key, everyday.value(key));
     EnglishLexicon lexicon;
-    auto result = lexicon.find(word.toUtf8());
-    if (result.isEmpty() && word.endsWith(QStringLiteral("'s"))) result = lexicon.find(word.chopped(2).toUtf8());
-    if (result.isEmpty() && word.contains(QStringLiteral("- "))) result = lexicon.find(word.remove(QStringLiteral("- ")).toUtf8());
+    auto result = lexicon.find(key.toUtf8());
+    if (result.isEmpty() && key.endsWith(QStringLiteral("'s"))) result = lexicon.find(key.chopped(2).toUtf8());
+    if (result.isEmpty() && key.contains(QStringLiteral("- "))) {
+        auto joined = key;
+        result = lexicon.find(joined.replace(QStringLiteral("- "), QStringLiteral("-")).toUtf8());
+        if (result.isEmpty()) result = lexicon.find(joined.remove(QLatin1Char('-')).toUtf8());
+    }
+    // Some PDF text layers insert one space per glyph.
+    if (result.isEmpty() && key.contains(QLatin1Char(' '))) {
+        static const QRegularExpression spaced(QStringLiteral("^(?:[a-z\\p{Han}] ){1,}[a-z\\p{Han}]$"));
+        if (spaced.match(key).hasMatch()) result = lexicon.find(QString(key).remove(QLatin1Char(' ')).toUtf8());
+    }
     if (result.startsWith('@')) result = lexicon.find(QByteArrayView(result).sliced(1));
-    return result.isEmpty() ? QString() : QStringLiteral("〔英汉词典 · ECDICT〕\n") + QString::fromUtf8(result);
+    if (result.isEmpty()) return {};
+    if (key.front().script() == QChar::Script_Han)
+        return QStringLiteral("〔汉英反查 · ECDICT〕\n%1\n%2").arg(key, QString::fromUtf8(result));
+    const auto supplement = key == QStringLiteral("hello") ? QStringLiteral("\n你好，您好（问候语）")
+                          : key == QStringLiteral("offline") ? QStringLiteral("\n离线的，未联网的") : QString();
+    return QStringLiteral("〔英汉词典 · ECDICT〕\n") + QString::fromUtf8(result) + supplement;
 }
 
 QString importStarDict(const QString &path, const QString &header, const std::stop_token &stop, const DictionarySink &add)

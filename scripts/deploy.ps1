@@ -76,6 +76,34 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "windeployqt failed." }
 
     Copy-Item -LiteralPath $pdf -Destination $stage -Force
+    if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_STUDIO_ENABLED:INTERNAL=ON$' -Quiet) {
+        foreach ($part in @("moread_pdf_worker.exe", "pdfium.dll")) {
+            Copy-Item -LiteralPath (Join-Path $BuildDir $part) -Destination $stage
+        }
+        $sdk = (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_PDFIUM_ROOT:PATH=(.+)$').Matches[0].Groups[1].Value
+        $notices = Join-Path $stage "licenses"
+        New-Item -ItemType Directory -Force -Path $notices | Out-Null
+        Copy-Item -LiteralPath (Join-Path $sdk "licenses") -Destination (Join-Path $notices "PDFium") -Recurse
+    }
+    if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_OCR_ENABLED:INTERNAL=ON$' -Quiet) {
+        $ocr = Join-Path $stage "ocr"
+        New-Item -ItemType Directory -Path $ocr -Force | Out-Null
+        foreach ($part in @("det.onnx", "rec.onnx", "en_rec.onnx", "ppocrv5_dict.txt", "onnxruntime.dll", "onnxruntime_providers_shared.dll")) {
+            Copy-Item -LiteralPath (Join-Path $BuildDir "ocr\$part") -Destination $ocr
+        }
+        $ort = (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_ORT_ROOT:PATH=(.+)$').Matches[0].Groups[1].Value
+        foreach ($part in @("LICENSE", "ThirdPartyNotices.txt", "Privacy.md")) {
+            Copy-Item -LiteralPath (Join-Path $ort $part) -Destination $ocr
+        }
+    }
+    if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_COMICS_ENABLED:INTERNAL=ON$' -Quiet) {
+        Copy-Item -LiteralPath (Join-Path $BuildDir "moread_comics.dll") -Destination $stage
+        $notices = Join-Path $stage "licenses\7-Zip"
+        New-Item -ItemType Directory -Force -Path $notices | Out-Null
+        foreach ($file in @("License.txt", "copying.txt", "unRarLicense.txt")) {
+            Copy-Item -LiteralPath (Join-Path $BuildDir "7zip-src\DOC\$file") -Destination $notices
+        }
+    }
     $formats = Join-Path $BuildDir "format-dlls.txt"
     if (Test-Path -LiteralPath $formats) {
         foreach ($component in (Get-Content -LiteralPath $formats)) {
@@ -89,7 +117,7 @@ try {
         $muLib = $muCache.Matches[0].Groups[1].Value
         Copy-Item -LiteralPath $muLib -Destination $stage -Force
     }
-    foreach ($plugin in @("imageformats\qpdf.dll", "sqldrivers\qsqlite.dll", "imageformats\qwebp.dll", "imageformats\qtiff.dll",
+    foreach ($plugin in @("imageformats\qpdf.dll", "sqldrivers\qsqlite.dll", "imageformats\qwebp.dll", "imageformats\qtiff.dll", "imageformats\qtga.dll", "imageformats\qwbmp.dll",
                           "platforms\qoffscreen.dll")) {
         foreach ($prefix in @($QtRoot, $QtExtra, $QtImageFormats)) {
             if (-not $prefix) { continue }
@@ -120,6 +148,15 @@ try {
         Select-Object -First 1
     if (-not $crt) { throw "Missing MSVC x64 CRT redistributable." }
     Get-ChildItem -LiteralPath $crt.FullName -File -Filter "*.dll" | Copy-Item -Destination $stage -Force
+    if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_TRANSLATION_ENABLED:INTERNAL=ON$' -Quiet) {
+        $runtime = Join-Path $stage "translation"
+        Copy-Item -LiteralPath (Join-Path $BuildDir "translation") -Destination $runtime -Recurse
+        Get-ChildItem -LiteralPath $crt.FullName -File -Filter "*.dll" | Copy-Item -Destination $runtime -Force
+        foreach ($name in @("moread_translate.exe", "ctranslate2.dll", "dnnl.dll", "en_zh\model\model.bin", "zh_en\model\model.bin",
+                            "en_zh\sentencepiece.model", "zh_en\sentencepiece.model")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $runtime $name) -PathType Leaf)) { throw "Missing translation/$name" }
+        }
+    }
     foreach ($name in @("README.md", "LICENSE", "samples", "docs", "examples")) {
         Copy-Item -LiteralPath (Join-Path $projectRoot $name) -Destination $stage -Recurse -Force
     }
@@ -136,6 +173,11 @@ try {
         Write-Warning "WebP support is missing. Install Qt Image Formats or use -QtImageFormats."
     }
     if ($Zip) {
+        foreach ($flag in @('STUDIO','OCR','TRANSLATION','COMICS')) {
+            if (-not (Select-String -LiteralPath (Join-Path $BuildDir 'CMakeCache.txt') -Pattern ("^MOREAD_" + $flag + "_ENABLED:INTERNAL=ON$") -Quiet)) {
+                Write-Warning "Packaging a reduced build. Missing component: $flag"
+            }
+        }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $archive = Join-Path $staging "MoRead-$Version-win64.zip"
         [IO.Compression.ZipFile]::CreateFromDirectory($stage, $archive, [IO.Compression.CompressionLevel]::Optimal, $true)

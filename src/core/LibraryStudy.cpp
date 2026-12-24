@@ -22,7 +22,11 @@ namespace {
 QSqlDatabase libraryDb() { return QSqlDatabase::database(QStringLiteral("moread_library")); }
 QString normalizeTerm(const QString &term)
 {
-    return term.normalized(QString::NormalizationForm_KC).simplified().toCaseFolded();
+    static const QRegularExpression invisibles(QStringLiteral("[\\x{00ad}\\x{200b}\\x{2060}\\x{feff}]"));
+    QString word = term;
+    word.remove(invisibles).replace(QChar(0x2019), QLatin1Char('\'')).replace(QChar(0x2018), QLatin1Char('\''))
+        .replace(QChar(0x2010), QLatin1Char('-')).replace(QChar(0x2011), QLatin1Char('-'));
+    return word.normalized(QString::NormalizationForm_KC).simplified().toCaseFolded();
 }
 QStringList splitRecord(const QString &line, QChar separator)
 {
@@ -385,21 +389,32 @@ bool LibraryModel::loadDictionary(const QString &filePath)
 
 QString LibraryModel::localDefinition(const QString &word) const
 {
-    QString key = normalizeTerm(word);
-    key.remove(QRegularExpression(QStringLiteral("^[\\p{P}\\s]+|[\\p{P}\\s]+$")));
-    if (key.isEmpty() || key.size() > 256) return {};
+    const auto raw = normalizeTerm(word);
+    if (raw.isEmpty() || raw.size() > 256) return {};
+    static const QRegularExpression edges(QStringLiteral("^[\\p{P}\\s]+|[\\p{P}\\s]+$"));
+    QStringList keys{raw, QString(raw).remove(edges)};
+    keys.removeAll(QString());
+    keys.removeDuplicates();
     QSqlQuery q(libraryDb());
     q.prepare(QStringLiteral("SELECT name,definition FROM dictionaries WHERE term=? ORDER BY name"));
-    q.addBindValue(key);
-    QStringList result;
-    if (q.exec()) {
-        while (q.next())
-            result.append(QStringLiteral("〔%1〕\n%2").arg(q.value(0).toString(), q.value(1).toString()));
+    for (const auto &key : std::as_const(keys)) {
+        q.bindValue(0, key);
+        QStringList result;
+        if (q.exec()) {
+            while (q.next())
+                result.append(QStringLiteral("〔%1〕\n%2").arg(q.value(0).toString(), q.value(1).toString()));
+        }
+        if (!result.isEmpty()) return result.join(QStringLiteral("\n\n"));
     }
-    if (result.isEmpty() && starterTerms().contains(key)) return QStringLiteral("〔学术常用词〕\n") + starterTerms().value(key);
-    if (result.isEmpty()) return englishDefinition(key);
-    return result.join(QStringLiteral("\n\n"));
+    for (const auto &key : std::as_const(keys)) {
+        if (starterTerms().contains(key)) return QStringLiteral("〔学术常用词〕\n") + starterTerms().value(key);
+        const auto result = englishDefinition(key);
+        if (!result.isEmpty()) return result;
+    }
+    return {};
 }
+
+QVariantMap LibraryModel::lexiconInfo() const { return dictionaryInfo(); }
 
 QVariantList LibraryModel::localDictionaries() const
 {
@@ -408,7 +423,10 @@ QVariantList LibraryModel::localDictionaries() const
     if (q.exec(QStringLiteral("SELECT name,COUNT(*) FROM dictionaries GROUP BY name ORDER BY name")))
         while (q.next())
             result.append(QVariantMap{{QStringLiteral("name"), q.value(0)}, {QStringLiteral("count"), q.value(1)}});
-    if (const auto count = englishWordCount(); count > 0) {
+    const auto lexicon = dictionaryInfo();
+    if (const auto count = lexicon.value(QStringLiteral("heads")).toInt(); count > 0) {
+        result.append(QVariantMap{{QStringLiteral("name"), QStringLiteral("汉英反查 · ECDICT")},
+                                  {QStringLiteral("builtin"), true}, {QStringLiteral("count"), lexicon.value(QStringLiteral("reverse"))}});
         result.append(QVariantMap{{QStringLiteral("name"), QStringLiteral("英汉词典 · ECDICT")},
                                   {QStringLiteral("builtin"), true}, {QStringLiteral("count"), count}});
     }

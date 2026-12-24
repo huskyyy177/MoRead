@@ -22,7 +22,14 @@ QtObject {
     readonly property color heroTop: "#264F41"
     readonly property color heroBottom: "#163329"
 
-    readonly property string uiFont: "Microsoft YaHei UI"
+    // Some Windows installations and Qt's offscreen backend only expose
+    // single-font files. Avoid the alphabetically first condensed Latin face.
+    readonly property string uiFont: {
+        const available = Qt.fontFamilies()
+        for (const name of ["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", "Arial", "Noto Sans"])
+            if (available.indexOf(name) >= 0) return name
+        return Qt.application.font.family
+    }
     readonly property string displayFont: "STSong"
     readonly property string serifFont: "Georgia"
 

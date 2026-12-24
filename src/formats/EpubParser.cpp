@@ -1,3 +1,4 @@
+#include "PublicationStyles.h"
 #include "../core/BookData.h"
 #include "../core/FixedPage.h"
 #include "../core/BookLoader.h"
@@ -18,91 +19,6 @@
 namespace mread {
 
 namespace {
-
-class PublicationStyles {
-    ZipArchive &archive;
-    BookData &book;
-    QHash<QString, QString> rendered;
-    QSet<QString> active;
-    qint64 faceBytes = 0;
-    int cacheSize = 0;
-
-    void fontFace(const QString &rule, const QString &base)
-    {
-        static const QRegularExpression family(QStringLiteral(R"re((?:^|;)\s*font-family\s*:\s*["']?([^;"'{}]+))re"),
-                                                QRegularExpression::CaseInsensitiveOption);
-        static const QRegularExpression url(QStringLiteral(R"re(url\(\s*["']?([^'")]+)["']?\s*\))re"),
-                                             QRegularExpression::CaseInsensitiveOption);
-        const auto alias = family.match(rule).captured(1).trimmed();
-        if (alias.isEmpty() || alias.size() > 140) return;
-        auto it = url.globalMatch(rule);
-        while (it.hasNext()) {
-            const auto href = readingLink(it.next().captured(1));
-            if (href.isEmpty() || href.contains(QLatin1Char(':'))) continue;
-            const auto path = joinZipPath(base, href);
-            if (!book.embeddedFonts.contains(path)) {
-                const auto bytes = archive.entrySize(path);
-                if (bytes < 12 || bytes > (24 << 20) || faceBytes + bytes > (48 << 20) || book.embeddedFonts.size() >= 24) continue;
-                const auto data = archive.read(path);
-                if (!data.startsWith(QByteArray("\0\1\0\0",4)) && !data.startsWith("OTTO") && !data.startsWith("ttcf")) continue;
-                book.embeddedFonts[path].bytes = data;
-                faceBytes += data.size();
-            }
-            auto &names = book.embeddedFonts[path].families;
-            if (!names.contains(alias) && names.size() < 64) names.append(alias);
-            break;
-        }
-    }
-
-public:
-    PublicationStyles(ZipArchive &zip, BookData &data) : archive(zip), book(data) {}
-
-    QString file(const QString &path)
-    {
-        if (active.contains(path) || active.size() >= 8) return {};
-        if (rendered.contains(path)) return rendered.value(path);
-        if (archive.entrySize(path) > (2 << 20) || cacheSize >= (12 << 20) || rendered.size() >= 512) return {};
-        active.insert(path);
-        auto text = expand(decodeText(archive.read(path)), dirName(path));
-        active.remove(path);
-        cacheSize += int(text.size());
-        rendered.insert(path, text);
-        return text;
-    }
-
-    QString expand(QString sheet, const QString &base)
-    {
-        if (sheet.size() > (2 << 20)) return {};
-        static const QRegularExpression comments(QStringLiteral(R"(/\*.*?\*/)"), QRegularExpression::DotMatchesEverythingOption);
-        static const QRegularExpression rules(
-            QStringLiteral(R"re(@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^\s);]+))\s*\)?\s*([^;{}]*);|@font-face\s*\{([^{}]*)\})re"),
-            QRegularExpression::CaseInsensitiveOption);
-        sheet.remove(comments);
-        QString out;
-        int imports = 0;
-        qsizetype start = 0;
-        auto it = rules.globalMatch(sheet);
-        while (it.hasNext()) {
-            const auto match = it.next();
-            const auto leading = QStringView(sheet).mid(start, match.capturedStart() - start);
-            if (out.size() + leading.size() > (2 << 20)) break;
-            out += leading;
-            start = match.capturedEnd();
-            if (match.capturedStart(5) >= 0) {
-                fontFace(match.captured(5), base);
-                continue;
-            }
-            const auto href = readingLink(match.captured(1) + match.captured(2) + match.captured(3));
-            const auto media = match.captured(4).trimmed().toLower();
-            if (href.isEmpty() || href.contains(QLatin1Char(':')) || media == QStringLiteral("print") || ++imports > 64) continue;
-            auto nested = file(joinZipPath(base, href));
-            if (!media.isEmpty()) nested = QStringLiteral("@media ") + media + QLatin1Char('{') + nested + QLatin1Char('}');
-            if (out.size() + nested.size() < (2 << 20)) out += nested + QLatin1Char('\n');
-        }
-        if (out.size() + sheet.size() - start <= (2 << 20)) out += QStringView(sheet).mid(start);
-        return out;
-    }
-};
 
 QString xmlAttr(const QDomElement &el, const QString &name)
 {
@@ -165,6 +81,8 @@ struct ManifestItem {
     QString fullPath;
     QString mediaType;
     QString properties;
+    bool fixed = false;
+    bool image = false;
 };
 
 struct TocRaw {
@@ -441,7 +359,7 @@ BookData parseEpub(const QString &path)
             if (localTagName(e.tagName()) != QStringLiteral("itemref"))
                 continue;
             const QString idref = xmlAttr(e, QStringLiteral("idref"));
-            const ManifestItem it = itemById.value(idref);
+            auto it = itemById.value(idref);
             if (it.id.isEmpty() || !zip.contains(it.fullPath))
                 continue;
             const bool isHtml = it.mediaType.contains(QStringLiteral("html")) || it.mediaType.contains(QStringLiteral("xml"))
@@ -449,8 +367,12 @@ BookData parseEpub(const QString &path)
                                 || it.fullPath.endsWith(QStringLiteral(".html"), Qt::CaseInsensitive)
                                 || it.fullPath.endsWith(QStringLiteral(".htm"), Qt::CaseInsensitive)
                                 || it.fullPath.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive);
-            if (!isHtml)
-                continue;
+            it.image = it.mediaType.startsWith(u"image/") && !isHtml;
+            if (!isHtml && !it.image) continue;
+            const auto props = xmlAttr(e, QStringLiteral("properties")).simplified().split(QLatin1Char(' '));
+            it.fixed = (prePaginated || it.image || it.mediaType == u"image/svg+xml"
+                        || props.contains(QStringLiteral("rendition:layout-pre-paginated")))
+                       && !props.contains(QStringLiteral("rendition:layout-reflowable"));
             const bool linear = xmlAttr(e, QStringLiteral("linear")).compare(QStringLiteral("no"), Qt::CaseInsensitive) != 0;
             if (linear)
                 spineItems.append(it);
@@ -461,7 +383,8 @@ BookData parseEpub(const QString &path)
     if (spineItems.isEmpty())
         spineItems = nonLinear;
     if (spineItems.isEmpty()) {
-        for (const ManifestItem &it : std::as_const(items)) {
+        for (auto it : std::as_const(items)) {
+            it.fixed = prePaginated;
             if (it.mediaType.contains(QStringLiteral("html")) || it.mediaType.contains(QStringLiteral("xml")))
                 spineItems.append(it);
         }
@@ -469,11 +392,42 @@ BookData parseEpub(const QString &path)
     if (spineItems.isEmpty())
         throw BookLoadError(QStringLiteral("EPUB 中没有可显示的章节"));
 
+    // Mixed publications keep their full reading order in reflow mode.
+    // For an all-fixed spine, honor both package and individual layout hints.
+    prePaginated = std::all_of(spineItems.cbegin(), spineItems.cend(), [](const auto &item) { return item.fixed; });
+    QSet<QString> coverDocuments;
+    for (auto ref = guideEl.firstChildElement(); !ref.isNull(); ref = ref.nextSiblingElement()) {
+        if (localTagName(ref.tagName()) == u"reference" && xmlAttr(ref, QStringLiteral("type")).toLower() == u"cover")
+            coverDocuments.insert(joinZipPath(opfDir, xmlAttr(ref, QStringLiteral("href")).section(QLatin1Char('#'), 0, 0)));
+    }
     QHash<QString, int> chapterByPath;
     QHash<int, bool> chapterHasTocTitle;
     int wordEstimate = 0;
     for (int si = 0; si < spineItems.size(); ++si) {
         const ManifestItem &it = spineItems.at(si);
+        if (it.image) {
+            const auto url = baseOpts.imageResolver(it.fullPath);
+            if (url.isEmpty()) continue;
+            const auto image = QImage::fromData(book.resources.value(url.section(QLatin1Char('/'), -1)));
+            if (image.isNull()) continue;
+            Chapter ch;
+            ch.id = it.fullPath;
+            ch.title = QStringLiteral("第 %1 页").arg(si + 1);
+            ch.html = QStringLiteral("<p><img src=\"%1\"/></p>").arg(url);
+            ch.blockCount = 1;
+            chapterByPath.insert(it.fullPath.toLower(), int(book.chapters.size()));
+            book.chapters.append(ch);
+            if (prePaginated) {
+                FixedPage page;
+                page.viewport = image.size();
+                FixedNode node;
+                node.image = url;
+                node.rect = QRectF(QPointF(), page.viewport);
+                page.items.append(node);
+                book.fixedPages.append(page);
+            }
+            continue;
+        }
         const QString raw = decodeText(zip.read(it.fullPath));
         if (raw.trimmed().isEmpty())
             continue;
@@ -510,8 +464,10 @@ BookData parseEpub(const QString &path)
             }
         }
         const int chapterIndex = book.chapters.size();
-        // Skip a pure cover-image page at the very beginning (the library already shows the cover).
-        if (!prePaginated && chapterIndex == 0 && spineItems.size() > 1 && collapseWhitespace(stripHtml(ch.html)).isEmpty()
+        // A first illustration can contain the entire opening chapter.
+        // Only omit a cover explicitly marked by the publication.
+        if (!prePaginated && (coverDocuments.contains(it.fullPath) || it.id == coverMetaId || it.properties.contains(QStringLiteral("cover-image")))
+            && chapterIndex == 0 && spineItems.size() > 1 && collapseWhitespace(stripHtml(ch.html)).isEmpty()
             && !ch.html.contains(QStringLiteral("mread-inline:/"))
             && ch.html.contains(QStringLiteral("<img")))
             continue;

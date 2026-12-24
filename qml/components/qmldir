@@ -12,8 +12,12 @@ ReaderDrawer 1.0 ReaderDrawer.qml
 WorkspaceBar 1.0 WorkspaceBar.qml
 ParallelReading 1.0 ParallelReading.qml
 PdfTools 1.0 PdfTools.qml
+PdfStudio 1.0 PdfStudio.qml
+OcrPanel 1.0 OcrPanel.qml
 StudyCenter 1.0 StudyCenter.qml
 CatalogCenter 1.0 CatalogCenter.qml
 AccessibleReader 1.0 AccessibleReader.qml
 ExtensionCenter 1.0 ExtensionCenter.qml
 UpdateDialog 1.0 UpdateDialog.qml
+AppSettings 1.0 AppSettings.qml
+LookupPane 1.0 LookupPane.qml

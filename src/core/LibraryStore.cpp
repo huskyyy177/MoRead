@@ -1,4 +1,6 @@
 #include "LibraryStore.h"
+#include "BookData.h"
+#include <QDataStream>
 #include "TextUtils.h"
 #include "BackupArchive.h"
 #include "LocalAssets.h"
@@ -81,6 +83,8 @@ void ensureSchema(QSqlDatabase &db)
                           "started_at INTEGER, ended_at INTEGER, seconds INTEGER)"));
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS book_settings (book_id TEXT PRIMARY KEY, json TEXT, updated_at INTEGER)"));
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS margin_notes (book_id TEXT PRIMARY KEY, json TEXT, updated_at INTEGER)"));
+    q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS ocr_pages (book_id TEXT NOT NULL,page INTEGER NOT NULL,"
+                          "stamp TEXT NOT NULL,body TEXT,geometry BLOB,search_row INTEGER, PRIMARY KEY(book_id,page)) WITHOUT ROWID"));
     if (!q.exec(QStringLiteral("CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(book_id UNINDEXED, chapter UNINDEXED, "
                                "page UNINDEXED, text, tokenize='trigram')"))) {
         // SQLite packages without FTS5 can still use the literal LIKE search.
@@ -733,7 +737,7 @@ bool LibraryStore::removeBooks(const QStringList &ids)
     const QStringList tables = {QStringLiteral("book_authors"), QStringLiteral("book_collections"),
         QStringLiteral("book_tags"), QStringLiteral("bookmarks"), QStringLiteral("annotations"), QStringLiteral("removed_pdf_notes"),
         QStringLiteral("reading_progress"), QStringLiteral("reading_sessions"), QStringLiteral("book_settings"),
-        QStringLiteral("margin_notes"), QStringLiteral("citation_meta"), QStringLiteral("search_index"), QStringLiteral("search_state")};
+        QStringLiteral("margin_notes"), QStringLiteral("citation_meta"), QStringLiteral("ocr_pages"), QStringLiteral("search_index"), QStringLiteral("search_state")};
     return transaction(db, [&] {
         for (const auto &id : ids) {
             if (!execute(db, QStringLiteral("DELETE FROM books WHERE id=?"), {id}, true))
@@ -1203,6 +1207,128 @@ bool LibraryStore::rebuildSearchIndex(const QString &bookId, const QList<QPair<i
     }, stamp, workerDbPath);
 }
 
+
+QString LibraryStore::ocrRevision(const QString &path)
+{
+    const QFileInfo file(path);
+    if (!file.isFile()) return {};
+    // This key only identifies a local file revision. A new source or a
+    // changed model/coordinate format never reuses earlier page geometry.
+    return QStringLiteral("ocr5.1:%1:%2:%3").arg(file.size()).arg(file.lastModified().toMSecsSinceEpoch()).arg(file.absoluteFilePath());
+}
+
+bool LibraryStore::hasOcrPage(const QString &id, const QString &stamp, int page, bool withText)
+{
+    if (id.isEmpty() || stamp.isEmpty() || page < 0) return false;
+    QSqlQuery query(openDb());
+    query.prepare(QStringLiteral("SELECT 1 FROM ocr_pages WHERE book_id=? AND page=? AND stamp=?")
+                  + (withText ? QStringLiteral(" AND length(body)>0") : QString()));
+    query.addBindValue(id);
+    query.addBindValue(page);
+    query.addBindValue(stamp);
+    return query.exec() && query.next();
+}
+
+QSet<int> LibraryStore::ocrPages(const QString &id, const QString &stamp, bool withText)
+{
+    QSet<int> pages;
+    if (stamp.isEmpty() || id.isEmpty()) return pages;
+    QSqlQuery query(openDb());
+    query.prepare(QStringLiteral("SELECT page FROM ocr_pages WHERE book_id=? AND stamp=?")
+                  + (withText ? QStringLiteral(" AND length(body)>0") : QString()));
+    query.addBindValue(id);
+    query.addBindValue(stamp);
+    if (query.exec()) while (query.next()) pages.insert(query.value(0).toInt());
+    return pages;
+}
+
+WordLayer LibraryStore::ocrLayer(const QString &id, const QString &stamp, int page)
+{
+    QSqlQuery query(openDb());
+    query.prepare(QStringLiteral("SELECT body,geometry FROM ocr_pages WHERE book_id=? AND page=? AND stamp=?"));
+    query.addBindValue(id); query.addBindValue(page); query.addBindValue(stamp);
+    if (!query.exec() || !query.next()) return {};
+    WordLayer layer;
+    layer.text = query.value(0).toString();
+    const auto bytes = query.value(1).toByteArray();
+    if (bytes.size() > (16 << 20) || layer.text.size() > 4000000) return {};
+    QDataStream data(bytes);
+    data.setVersion(QDataStream::Qt_6_8);
+    data.setFloatingPointPrecision(QDataStream::SinglePrecision);
+    while (!data.atEnd()) {
+        qint32 start, end;
+        float x, y, w, h;
+        bool vertical;
+        data >> start >> end >> x >> y >> w >> h >> vertical;
+        if (data.status() != QDataStream::Ok || start < 0 || start >= end || end > layer.text.size()
+            || !(x >= 0 && y >= 0 && w > 0 && h > 0 && x+w <= 1.001f && y+h <= 1.001f)) return {};
+        layer.spans.append({start, end, QRectF(x, y, w, h), vertical});
+    }
+    return layer;
+}
+
+bool LibraryStore::storeOcr(const QString &id, const QString &stamp, int page, const WordLayer &layer)
+{
+    if (id.isEmpty() || stamp.isEmpty() || page < 0 || layer.text.size() > 4000000 || layer.spans.size() > 400000)
+        return false;
+    QByteArray geometry;
+    QDataStream data(&geometry, QIODevice::WriteOnly);
+    data.setVersion(QDataStream::Qt_6_8);
+    data.setFloatingPointPrecision(QDataStream::SinglePrecision);
+    for (const auto &span : layer.spans) {
+        data << qint32(span.start) << qint32(span.end) << float(span.box.x()) << float(span.box.y())
+             << float(span.box.width()) << float(span.box.height()) << span.vertical;
+    }
+    auto db = openDb();
+    return transaction(db, [&] {
+        if (!execute(db, QStringLiteral("DELETE FROM search_index WHERE rowid IN "
+                                  "(SELECT search_row FROM ocr_pages WHERE book_id=? AND page=? AND search_row IS NOT NULL)"
+                                  " AND book_id=? AND page=-1"), {id, page, id})) return false;
+        QVariant row;
+        if (!layer.text.trimmed().isEmpty()) {
+            QSqlQuery insert(db);
+            insert.prepare(QStringLiteral("INSERT INTO search_index(book_id,chapter,page,text) VALUES(?,?,-1,?)"));
+            insert.addBindValue(id);
+            insert.addBindValue(page);
+            insert.addBindValue(collapseWhitespace(layer.text));
+            if (!insert.exec()) return false;
+            row = insert.lastInsertId();
+        }
+        return execute(db, QStringLiteral("INSERT OR REPLACE INTO ocr_pages(book_id,page,stamp,body,geometry,search_row) "
+                                         "SELECT id,?,?,?,?,? FROM books WHERE id=?"), {page, stamp, layer.text, geometry, row, id}, true);
+    });
+}
+
+bool LibraryStore::retagOcrAfterReview(const QString &id, const QString &before, const QString &after)
+{
+    if (before.isEmpty() || after.isEmpty() || id.isEmpty()) return false;
+    auto db = openDb();
+    return execute(db, QStringLiteral("UPDATE ocr_pages SET stamp=? WHERE book_id=? AND stamp=?"), {after, id, before});
+}
+
+bool LibraryStore::clearOcr(const QString &id, const QString &keep)
+{
+    auto db = openDb();
+    return transaction(db, [&] {
+        if (id.isEmpty()) return execute(db, QStringLiteral("DELETE FROM search_index WHERE page=-1"), {})
+            && execute(db, QStringLiteral("DELETE FROM ocr_pages"), {});
+        if (keep.isEmpty()) return execute(db, QStringLiteral("DELETE FROM search_index WHERE page=-1 AND book_id=?"), {id})
+            && execute(db, QStringLiteral("DELETE FROM ocr_pages WHERE book_id=?"), {id});
+        return execute(db, QStringLiteral("DELETE FROM search_index WHERE rowid IN "
+                                         "(SELECT search_row FROM ocr_pages WHERE book_id=? AND stamp<>? AND search_row IS NOT NULL)"
+                                         " AND page=-1 AND book_id=?"), {id, keep, id})
+            && execute(db, QStringLiteral("DELETE FROM ocr_pages WHERE book_id=? AND stamp<>?"), {id, keep});
+    });
+}
+
+QVariantMap LibraryStore::ocrStats()
+{
+    QSqlQuery q(openDb());
+    if (!q.exec(QStringLiteral("SELECT COUNT(*),SUM(length(geometry)+length(CAST(body as blob))) "
+                               "FROM ocr_pages WHERE length(body)>0")) || !q.next()) return {};
+    return {{QStringLiteral("pages"), q.value(0).toInt()}, {QStringLiteral("bytes"), q.value(1).toLongLong()}};
+}
+
 bool LibraryStore::rebuildSearchStream(const QString &bookId, int count,
                                        const std::function<bool(int, int &, QString &)> &read, const QString &stamp,
                                        const QString &workerDbPath)
@@ -1235,7 +1361,7 @@ bool LibraryStore::rebuildSearchStream(const QString &bookId, int count,
         return transaction(db, [&] {
             return execute(db, QStringLiteral("INSERT OR REPLACE INTO search_state(book_id,stamp) SELECT id,? FROM books WHERE id=?"),
                            {stamp, bookId}, true)
-                && execute(db, QStringLiteral("DELETE FROM search_index WHERE book_id=?"), {bookId})
+                && execute(db, QStringLiteral("DELETE FROM search_index WHERE book_id=? AND (page IS NULL OR page<>-1)"), {bookId})
                 && execute(db, QStringLiteral("INSERT INTO search_index(book_id,chapter,page,text) "
                                               "SELECT ?,chapter,chapter,body FROM temp.moread_pending_index ORDER BY rowid"), {bookId});
         });
@@ -1260,7 +1386,7 @@ bool LibraryStore::rebuildSearchStream(const QString &bookId, int count,
 QPair<int, QString> LibraryStore::indexedExcerpt(const QString &bookId)
 {
     QSqlQuery q(openDb());
-    q.prepare(QStringLiteral("SELECT chapter,substr(text,1,4096) FROM search_index WHERE book_id=? LIMIT 1"));
+    q.prepare(QStringLiteral("SELECT chapter,substr(text,1,4096) FROM search_index WHERE book_id=? AND page<>-1 LIMIT 1"));
     q.addBindValue(bookId);
     if (q.exec() && q.next()) return {q.value(0).toInt(), q.value(1).toString()};
     return {-1, {}};
@@ -1280,7 +1406,7 @@ void LibraryStore::removeSearchIndex(const QString &bookId)
 {
     QSqlDatabase db = openDb();
     transaction(db, [&] {
-        return execute(db, QStringLiteral("DELETE FROM search_index WHERE book_id=?"), {bookId})
+        return execute(db, QStringLiteral("DELETE FROM search_index WHERE book_id=? AND (page IS NULL OR page<>-1)"), {bookId})
             && execute(db, QStringLiteral("DELETE FROM search_state WHERE book_id=?"), {bookId});
     });
 }
@@ -1325,7 +1451,7 @@ QVariantList LibraryStore::searchAllBooks(const QString &query, int limit, const
         like.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
         like.replace(QLatin1Char('%'), QStringLiteral("\\%"));
         like.replace(QLatin1Char('_'), QStringLiteral("\\_"));
-        q.prepare(QStringLiteral("SELECT book_id, chapter, text FROM search_index WHERE text LIKE ? ESCAPE '\\' LIMIT ?"));
+        q.prepare(QStringLiteral("SELECT book_id, chapter, text, page FROM search_index WHERE text LIKE ? ESCAPE '\\' LIMIT ?"));
         q.addBindValue(QStringLiteral("%") + like + QStringLiteral("%"));
         q.addBindValue(limit);
         if (!q.exec())
@@ -1340,6 +1466,7 @@ QVariantList LibraryStore::searchAllBooks(const QString &query, int limit, const
             QVariantMap m;
             m.insert(QStringLiteral("bookId"), q.value(0).toString());
             m.insert(QStringLiteral("chapter"), q.value(1).toInt());
+            if (q.value(3).toInt() == -1) m.insert(QStringLiteral("ocr"), true);
             m.insert(QStringLiteral("snippet"), collapseWhitespace(text.mid(from, to - from)));
             out.append(m);
         }
@@ -1351,7 +1478,7 @@ QVariantList LibraryStore::searchAllBooks(const QString &query, int limit, const
     QString escaped = qtext;
     escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
     QSqlQuery q(db);
-    q.prepare(QStringLiteral("SELECT book_id, chapter, snippet(search_index, 3, '【', '】', '…', 14) FROM search_index "
+    q.prepare(QStringLiteral("SELECT book_id, chapter, snippet(search_index, 3, '【', '】', '…', 14), page FROM search_index "
                              "WHERE search_index MATCH ? ORDER BY bm25(search_index) LIMIT ?"));
     q.addBindValue(QStringLiteral("\"") + escaped + QStringLiteral("\""));
     q.addBindValue(limit);
@@ -1360,6 +1487,7 @@ QVariantList LibraryStore::searchAllBooks(const QString &query, int limit, const
             QVariantMap m;
             m.insert(QStringLiteral("bookId"), q.value(0).toString());
             m.insert(QStringLiteral("chapter"), q.value(1).toInt());
+            if (q.value(3).toInt() == -1) m.insert(QStringLiteral("ocr"), true);
             m.insert(QStringLiteral("snippet"), collapseWhitespace(q.value(2).toString()));
             out.append(m);
         }

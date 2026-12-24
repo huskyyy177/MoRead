@@ -1,5 +1,8 @@
 #include "ReaderWindowFixture.h"
 #include "core/FixedPage.h"
+#ifndef Q_MOC_RUN
+#include "formats/PublicationStyles.h"
+#endif
 #include "core/BookLoader.h"
 #include "core/TextUtils.h"
 #include "core/InlineTypesetter.h"
@@ -254,6 +257,51 @@ private slots:
         const auto color = image.pixelColor(35, 25);
         QVERIFY(color.red() > 200 && color.blue() < 30);
         QCOMPARE(doc.getAllText(0).text().count(QStringLiteral("Inset")), 1);
+    }
+
+    void stylesheetBackgroundAndNestedCaption()
+    {
+        BookData book;
+        ResourcePool pool(book);
+        QImage stamp(68, 68, QImage::Format_RGB32);
+        stamp.fill(QColor(QStringLiteral("#116BCC")));
+        QByteArray ink;
+        QBuffer out(&ink);
+        out.open(QIODevice::WriteOnly);
+        stamp.save(&out, "PNG");
+        struct Archive {
+            QHash<QString, QByteArray> files;
+            qint64 entrySize(QString path) const { return files.value(path).size(); }
+            QByteArray read(QString path) const { return files.value(path); }
+        } zip;
+        zip.files.insert(QStringLiteral("styles/main.css"), "@import 'sub/cover.css';");
+        zip.files.insert(QStringLiteral("styles/sub/cover.css"),
+            "#cover{position:absolute;left:20px;top:15px;width:95px;height:95px;background-image:url('../../art/Blue.png');}"
+            "#caption{position:absolute;left:210px;top:130px;width:210px;}");
+        PublicationStyles sheets(zip, book);
+        HtmlConvertOptions options;
+        options.baseDir = QStringLiteral("pages/");
+        options.styleResolver = [&](const auto &url) { return sheets.file(url); };
+        options.imageResolver = [&](const QString &name) {
+            return name == u"art/Blue.png" ? pool.addImage(ink) : QString();
+        };
+        const auto sheet = layoutFixedPage(QStringLiteral("<html><head><meta name='viewport' content='width=540,height=350'/>"
+            "<link rel='stylesheet' href='../styles/main.css'/></head><body><div id='cover'/>"
+            "<p>Chapter one</p><p>Scale <math><mfrac><mi>x</mi><mi>y</mi></mfrac></math>"
+            "<span id='caption'>Inset photograph</span><ruby>花<rt>hua</rt></ruby></p></body></html>"), options);
+        book.fixedPages.append(sheet);
+        QBuffer buf;
+        buf.setData(printFixedPages(book));
+        QVERIFY(buf.open(QIODevice::ReadOnly));
+        QPdfDocument doc;
+        doc.load(&buf);
+        const auto page = doc.render(0, QSize(540,350));
+        QVERIFY(page.pixelColor(63,60).blue() > 150 && page.pixelColor(63,60).red() < 50);
+        const auto text = doc.getAllText(0).text();
+        int from = text.indexOf(QStringLiteral("Inset photograph"));
+        QVERIFY2(from >= 0, qPrintable(text));
+        const auto label = doc.getSelectionAtIndex(0, from, 5).boundingRectangle();
+        QVERIFY(label.left() >= 208 && label.top() >= 128 && label.top() < 152);
     }
 
     void positionedPageWithSearchableText()

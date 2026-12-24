@@ -5,9 +5,9 @@
 #include <QList>
 #include <QRectF>
 #include <QPolygonF>
+#include <QTransform>
 #include <QColor>
 #include <QImage>
-#include <QTemporaryDir>
 #include <QTextDocument>
 #include <functional>
 #include <QSharedPointer>
@@ -63,7 +63,11 @@ struct FixedNode {
     QColor ink;
     int z = 0;
     qreal fontSize = 16;
-    qreal rotation = 0;
+    QTransform transform;
+    QPolygonF clip;
+    Qt::AspectRatioMode fit = Qt::KeepAspectRatio;
+    QPointF alignment = { .5, .5 };
+    qreal opacity = 1;
 };
 struct FixedPage {
     QSizeF viewport;
@@ -98,7 +102,7 @@ struct TocEntry {
 class ZipArchive;
 
 struct WordLayer {
-    struct Span { int start, end; QRectF box; };
+    struct Span { int start, end; QRectF box; bool vertical = false; };
     QString text;
     QVector<Span> spans;
     int caret(const QPointF &point, bool clamp) const;
@@ -115,6 +119,7 @@ struct BookData {
     BookFormat format = BookFormat::Unknown;
     bool fixedLayout = false;
     bool isPdf = false;
+    bool protectedComic = false;
     bool rightToLeft = false;
     int pdfPageCount = 0;
     QString sourcePath;
@@ -141,8 +146,11 @@ struct BookData {
     QSharedPointer<ZipArchive> comicArchive;
     std::function<QImage(int)> imagePage;
     std::function<WordLayer(int)> wordPage;
-    QSharedPointer<QTemporaryDir> fixedWorkspace;
-    QString fixedDocumentFile;
+    // Native paged documents can report geometry and generate thumbnails
+    // without allocating a full-size image or converting the complete book.
+    std::function<QSizeF(int)> rasterSize;
+    std::function<QImage(int, int)> previewPage;
+    std::function<bool(const QString &)> copyForLibrary;
 
     QByteArray cover; // encoded image bytes (PNG/JPEG)
     int wordCount = 0;

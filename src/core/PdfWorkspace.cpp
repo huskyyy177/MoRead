@@ -3,6 +3,10 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QFile>
+#include <QSettings>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QMap>
 #include <QScopeGuard>
 #include <QSet>
@@ -13,35 +17,15 @@
 #include <vector>
 
 #ifdef MOREAD_HAS_MUPDF
-#include <mupdf/fitz.h>
-#include <mupdf/pdf.h>
+#include "MuHelpers.h"
+#include "PdfReview.h"
+#include "PdfTextLayer.h"
 #endif
 
 namespace mread {
 #ifdef MOREAD_HAS_MUPDF
 namespace {
-// MuPDF uses longjmp. Each boundary below encloses one C call only, so no
-// QString, vector or other non-trivial C++ lifetime is crossed by a jump.
-template<typename F>
-auto invoke(fz_context *ctx, F call)
-{
-    using R = std::invoke_result_t<F>;
-    static_assert(std::is_trivially_destructible_v<F>);
-    if constexpr (std::is_void_v<R>) {
-        fz_try(ctx) { call(); }
-        fz_catch(ctx) { int code; throw QString::fromUtf8(fz_convert_error(ctx, &code)); }
-    } else {
-        static_assert(std::is_trivially_copyable_v<R>);
-        R result{};
-        fz_var(result);
-        fz_try(ctx) { result = call(); }
-        fz_catch(ctx) { int code; throw QString::fromUtf8(fz_convert_error(ctx, &code)); }
-        return result;
-    }
-}
-#define MU(expr) invoke(ctx, [&] { return (expr); })
-
-QString stringOf(const char *s) { return s ? QString::fromUtf8(s) : QString(); }
+using nativepdf::stringOf;
 
 struct PageBox {
     float x, y, w, h;
@@ -74,7 +58,12 @@ QString kindLabel(const QString &type)
         {QStringLiteral("Text"), QStringLiteral("便笺")}, {QStringLiteral("FreeText"), QStringLiteral("文本框")},
         {QStringLiteral("Ink"), QStringLiteral("手绘")}, {QStringLiteral("Square"), QStringLiteral("矩形")},
         {QStringLiteral("Circle"), QStringLiteral("圆形")}, {QStringLiteral("Line"), QStringLiteral("直线")},
-        {QStringLiteral("Stamp"), QStringLiteral("印章")}, {QStringLiteral("FileAttachment"), QStringLiteral("附件")}
+        {QStringLiteral("Stamp"), QStringLiteral("印章")}, {QStringLiteral("FileAttachment"), QStringLiteral("附件")},
+        {QStringLiteral("Polygon"), QStringLiteral("多边形")}, {QStringLiteral("PolyLine"), QStringLiteral("折线")},
+        {QStringLiteral("Caret"), QStringLiteral("插入符")}, {QStringLiteral("Redact"), QStringLiteral("待涂黑")},
+        {QStringLiteral("Popup"), QStringLiteral("弹出窗口")}, {QStringLiteral("Link"), QStringLiteral("链接")},
+        {QStringLiteral("Sound"), QStringLiteral("声音")}, {QStringLiteral("Screen"), QStringLiteral("媒体")},
+        {QStringLiteral("Watermark"), QStringLiteral("水印")}, {QStringLiteral("RichMedia"), QStringLiteral("富媒体")}
     };
     return labels.value(type, type);
 }
@@ -99,7 +88,8 @@ struct PdfWorkspace::Impl {
     int pages = 0, scanned = 0, unreadable = 0;
     bool signedPdf = false, canAnnotate = false, canFill = false, dirty = false;
     QMap<int, QVariantList> notes, widgets;
-    QSet<int> ownPages;
+    QSet<int> ownPages, reviewPages;
+    QMap<int, QVariantList> associated;
     QSet<QString> managed;
     QList<Edit> edits;
     QVariantMap info;
@@ -155,6 +145,8 @@ struct PdfWorkspace::Impl {
         info.insert(QStringLiteral("fileSize"), fileSize);
         info.insert(QStringLiteral("filePath"), source);
         info.insert(QStringLiteral("canAnnotate"), canAnnotate);
+        info.insert(QStringLiteral("incremental"), bool(MU(pdf_can_be_saved_incrementally(ctx, doc))));
+        info.insert(QStringLiteral("canEdit"), bool(MU(pdf_has_permission(ctx, doc, FZ_PERMISSION_EDIT))));
         info.insert(QStringLiteral("canFill"), canFill);
         info.insert(QStringLiteral("canCopy"), bool(MU(pdf_has_permission(ctx, doc, FZ_PERMISSION_COPY))));
         info.insert(QStringLiteral("objects"), MU(pdf_count_objects(ctx, doc)));
@@ -167,6 +159,9 @@ struct PdfWorkspace::Impl {
         info.insert(QStringLiteral("encrypted"), get(trailer, "Encrypt") != nullptr);
         auto *catalog = get(trailer, "Root");
         auto *form = get(catalog, "AcroForm");
+        info.insert(QStringLiteral("xfa"), bool(get(form, "XFA")));
+        info.insert(QStringLiteral("scripts"), bool(get(get(catalog, "Names"), "JavaScript") || get(catalog, "AA") ||
+                    name(get(catalog, "OpenAction"), "S") == u"JavaScript"));
         signedPdf = get(get(catalog, "Perms"), "DocMDP") != nullptr;
         if (form)
             inspectSignatures(get(form, "Fields"), 0);
@@ -179,6 +174,27 @@ struct PdfWorkspace::Impl {
     }
 
     QSet<int> signatureNodes;
+    QMap<int, QVariantMap> independentSignatures;
+    void signatureDetails(pdf_obj *signature, QVariantMap &entry) const
+    {
+        entry.insert(QStringLiteral("signatureRef"), number(signature));
+        entry.insert(QStringLiteral("signer"), text(signature, "Name"));
+        entry.insert(QStringLiteral("time"), text(signature, "M"));
+        entry.insert(QStringLiteral("reason"), text(signature, "Reason"));
+        entry.insert(QStringLiteral("place"), text(signature, "Location"));
+        entry.insert(QStringLiteral("subFilter"), name(signature, "SubFilter"));
+        entry.insert(QStringLiteral("contact"), text(signature, "ContactInfo"));
+        auto *ranges = get(signature, "ByteRange");
+        const int count = qMin(32, MU(pdf_array_len(ctx, ranges)));
+        QStringList spans;
+        for (int i = 0; i + 1 < count; i += 2) {
+            auto *offset = MU(pdf_array_get(ctx, ranges, i));
+            auto *length = MU(pdf_array_get(ctx, ranges, i + 1));
+            spans << QStringLiteral("%1 + %2 B").arg(MU(pdf_to_int64(ctx, offset))).arg(MU(pdf_to_int64(ctx, length)));
+        }
+        entry.insert(QStringLiteral("byteRanges"), spans);
+    }
+
     void inspectSignatures(pdf_obj *array, int depth)
     {
         if (!array || depth > 48) return;
@@ -188,8 +204,16 @@ struct PdfWorkspace::Impl {
             int ref = number(obj);
             if (ref && signatureNodes.contains(ref)) continue;
             if (ref) signatureNodes.insert(ref);
-            if (name(obj, "FT") == QStringLiteral("Sig") && get(obj, "V"))
+            if (name(obj, "FT") == QStringLiteral("Sig") && get(obj, "V")) {
                 signedPdf = true;
+                if (ref) {
+                    QVariantMap row{{QStringLiteral("page"), -1}, {QStringLiteral("number"), ref},
+                                    {QStringLiteral("name"), text(obj, "T")}, {QStringLiteral("readOnly"), true},
+                                    {QStringLiteral("kind"), QStringLiteral("signature")}, {QStringLiteral("signed"), true}};
+                    signatureDetails(get(obj, "V"), row);
+                    independentSignatures.insert(ref, row);
+                }
+            }
             inspectSignatures(get(obj, "Kids"), depth + 1);
         }
     }
@@ -204,24 +228,26 @@ struct PdfWorkspace::Impl {
         auto *obj = MU(pdf_annot_obj(ctx, a));
         return manages(text(obj, "NM"));
     }
-    QVariantMap annotation(pdf_annot *a, int page, const PageBox &box) const
+    QVariantMap annotation(pdf_obj *obj, int page, const PageBox &box, fz_matrix ctm, pdf_annot *a) const
     {
-        const auto type = MU(pdf_annot_type(ctx, a));
-        auto *obj = MU(pdf_annot_obj(ctx, a));
-        const auto kind = stringOf(MU(pdf_string_from_annot_type(ctx, type)));
-        const auto rect = box.relative(MU(pdf_bound_annot(ctx, a)));
+        QString kind = name(obj, "Subtype");
+        if (kind.isEmpty()) kind = QStringLiteral("Unknown");
+        auto *r = get(obj, "Rect");
+        const auto raw = fz_transform_rect(MU(pdf_to_rect(ctx, r)), ctm);
+        auto rect = box.relative(raw);
         const QString tag = text(obj, "NM");
-        const auto flags = MU(pdf_annot_flags(ctx, a));
+        auto *f = get(obj, "F");
+        const int flags = MU(pdf_to_int(ctx, f));
         QVariantList lines;
-        if (MU(pdf_annot_has_quad_points(ctx, a))) {
-            const int count = qMin(4096, MU(pdf_annot_quad_point_count(ctx, a)));
-            for (int i = 0; i < count; ++i) {
-                const auto quad = MU(pdf_annot_quad_point(ctx, a, i));
-                const auto line = box.relative(fz_rect_from_quad(quad));
-                if (!line.isEmpty()) lines.append(line);
-            }
+        auto *quads = get(obj, "QuadPoints");
+        const int count = qMin(16384, MU(pdf_array_len(ctx, quads)) / 8);
+        for (int i = 0; i < count; ++i) {
+            const auto quad = fz_transform_quad(MU(pdf_to_quad(ctx, quads, i * 8)), ctm);
+            const auto line = box.relative(fz_rect_from_quad(quad));
+            if (!line.isEmpty()) lines.append(line);
         }
-        return {{QStringLiteral("id"), tag}, {QStringLiteral("number"), number(obj)},
+        if (a && rect.isEmpty()) rect = box.relative(MU(pdf_bound_annot(ctx, a)));
+        QVariantMap result{{QStringLiteral("id"), tag}, {QStringLiteral("number"), number(obj)},
                 {QStringLiteral("page"), page}, {QStringLiteral("rect"), rect},
                 {QStringLiteral("regions"), lines}, {QStringLiteral("created"), text(obj, "CreationDate")},
                 {QStringLiteral("hidden"), bool(flags & (PDF_ANNOT_IS_HIDDEN | PDF_ANNOT_IS_NO_VIEW | PDF_ANNOT_IS_INVISIBLE))},
@@ -229,6 +255,8 @@ struct PdfWorkspace::Impl {
                 {QStringLiteral("type"), kind}, {QStringLiteral("label"), kindLabel(kind)},
                 {QStringLiteral("author"), text(obj, "T")}, {QStringLiteral("note"), text(obj, "Contents")},
                 {QStringLiteral("modified"), text(obj, "M")}, {QStringLiteral("subject"), text(obj, "Subj")}};
+        nativepdf::describeReview(ctx, obj, result);
+        return result;
     }
 
     QVariantMap field(pdf_annot *widget, int page, const PageBox &box)
@@ -243,6 +271,17 @@ struct PdfWorkspace::Impl {
         QString kind = QStringLiteral("other");
         QVariantMap entry = {{QStringLiteral("page"), page}, {QStringLiteral("number"), number(obj)},
                              {QStringLiteral("name"), label}, {QStringLiteral("rect"), rect}};
+        auto *fullName = MU(pdf_load_field_name(ctx, obj));
+        const auto freeName = qScopeGuard([&] { fz_free(ctx, fullName); });
+        entry.insert(QStringLiteral("fullName"), stringOf(fullName));
+        entry.insert(QStringLiteral("tooltip"), text(obj, "TU"));
+        entry.insert(QStringLiteral("parent"), number(get(obj, "Parent")));
+        const int flags = MU(pdf_annot_field_flags(ctx, widget));
+        entry.insert(QStringLiteral("required"), bool(flags & PDF_FIELD_IS_REQUIRED));
+        entry.insert(QStringLiteral("noExport"), bool(flags & PDF_FIELD_IS_NO_EXPORT));
+        entry.insert(QStringLiteral("flags"), flags);
+        entry.insert(QStringLiteral("scripted"), bool(get(obj, "AA") || get(get(obj, "Parent"), "AA")));
+        if (entry.value(QStringLiteral("scripted")).toBool()) info.insert(QStringLiteral("scripts"), true);
         const auto appearance = MU(pdf_annot_flags(ctx, widget));
         entry.insert(QStringLiteral("hidden"), bool(appearance & (PDF_ANNOT_IS_HIDDEN | PDF_ANNOT_IS_NO_VIEW | PDF_ANNOT_IS_INVISIBLE)));
         if (type == PDF_WIDGET_TYPE_SIGNATURE) {
@@ -250,26 +289,14 @@ struct PdfWorkspace::Impl {
             auto *signature = MU(pdf_dict_gets_inheritable(ctx, obj, "V"));
             if (signature) signedPdf = true;
             entry.insert(QStringLiteral("signed"), bool(signature));
-            entry.insert(QStringLiteral("signer"), text(signature, "Name"));
-            entry.insert(QStringLiteral("time"), text(signature, "M"));
-            entry.insert(QStringLiteral("reason"), text(signature, "Reason"));
-            entry.insert(QStringLiteral("place"), text(signature, "Location"));
-            entry.insert(QStringLiteral("subFilter"), name(signature, "SubFilter"));
-            entry.insert(QStringLiteral("contact"), text(signature, "ContactInfo"));
-            auto *ranges = get(signature, "ByteRange");
-            const int count = qMin(32, MU(pdf_array_len(ctx, ranges)));
-            QStringList spans;
-            for (int i = 0; i + 1 < count; i += 2) {
-                auto *offset = MU(pdf_array_get(ctx, ranges, i));
-                auto *length = MU(pdf_array_get(ctx, ranges, i + 1));
-                spans << QStringLiteral("%1 + %2 B").arg(MU(pdf_to_int64(ctx, offset))).arg(MU(pdf_to_int64(ctx, length)));
-            }
-            entry.insert(QStringLiteral("byteRanges"), spans);
+            entry.insert(QStringLiteral("canSign"), bool(!signature && !readOnly && !get(obj, "SV") && !get(get(obj, "Parent"), "SV") && !get(obj, "Lock") && !get(get(obj, "Parent"), "Lock")));
+            signatureDetails(signature, entry);
             readOnly = true;
         } else if (type == PDF_WIDGET_TYPE_TEXT) {
             kind = QStringLiteral("text");
             entry.insert(QStringLiteral("limit"), MU(pdf_text_widget_max_len(ctx, widget)));
-            const int flags = MU(pdf_annot_field_flags(ctx, widget));
+            entry.insert(QStringLiteral("comb"), bool(flags & PDF_TX_FIELD_IS_COMB));
+            entry.insert(QStringLiteral("richText"), bool(flags & PDF_TX_FIELD_IS_RICH_TEXT));
             entry.insert(QStringLiteral("multiline"), (flags & (1 << 12)) != 0);
             if ((flags & (1 << 13)) || (flags & (1 << 20))) {
                 readOnly = true;
@@ -282,6 +309,8 @@ struct PdfWorkspace::Impl {
             entry.insert(QStringLiteral("checked"), !name(obj, "AS").isEmpty() && name(obj, "AS") != QStringLiteral("Off"));
         } else if (type == PDF_WIDGET_TYPE_COMBOBOX || type == PDF_WIDGET_TYPE_LISTBOX) {
             kind = QStringLiteral("choice");
+            const bool editable = type == PDF_WIDGET_TYPE_COMBOBOX && (flags & PDF_CH_FIELD_IS_EDIT);
+            entry.insert(QStringLiteral("editable"), editable);
             const int count = MU(pdf_choice_widget_options(ctx, widget, 0, nullptr));
             if (count > 0 && count <= 10000) {
                 std::vector<const char *> options(count);
@@ -292,17 +321,31 @@ struct PdfWorkspace::Impl {
                 for (auto s : options) values.append(stringOf(s));
                 entry.insert(QStringLiteral("choices"), labels);
                 entry.insert(QStringLiteral("values"), values);
-            } else {
+            } else if (!editable || count > 10000) {
                 readOnly = true;
             }
-            if (MU(pdf_choice_widget_is_multiselect(ctx, widget))) readOnly = true;
+            if (type == PDF_WIDGET_TYPE_LISTBOX && MU(pdf_choice_widget_is_multiselect(ctx, widget))) {
+                kind = QStringLiteral("multi");
+                QStringList selected;
+                auto *values = MU(pdf_dict_gets_inheritable(ctx, obj, "V"));
+                if (MU(pdf_is_string(ctx, values))) selected.append(stringOf(MU(pdf_to_text_string(ctx, values))));
+                const int n = qMin(10000, MU(pdf_array_len(ctx, values)));
+                for (int k = 0; k < n; ++k) {
+                    auto *v = MU(pdf_array_get(ctx, values, k));
+                    selected << stringOf(MU(pdf_to_text_string(ctx, v)));
+                }
+                entry.insert(QStringLiteral("selected"), selected);
+                entry.insert(QStringLiteral("value"), selected.join(QStringLiteral("、")));
+            }
         } else {
             readOnly = true;
         }
-        if (type != PDF_WIDGET_TYPE_SIGNATURE && kind != QStringLiteral("private"))
+        if (type != PDF_WIDGET_TYPE_SIGNATURE && kind != u"private" && kind != u"multi")
             entry.insert(QStringLiteral("value"), stringOf(MU(pdf_annot_field_value(ctx, widget))));
         entry.insert(QStringLiteral("kind"), kind);
-        entry.insert(QStringLiteral("readOnly"), readOnly || number(obj) < 1);
+        entry.insert(QStringLiteral("readOnly"), readOnly || number(obj) < 1 ||
+                     (flags & PDF_TX_FIELD_IS_RICH_TEXT && type == PDF_WIDGET_TYPE_TEXT) ||
+                     info.value(QStringLiteral("xfa")).toBool());
         return entry;
     }
 
@@ -314,18 +357,38 @@ struct PdfWorkspace::Impl {
         auto *page = MU(pdf_load_page(ctx, doc, i));
         const auto drop = qScopeGuard([&] { fz_drop_page(ctx, reinterpret_cast<fz_page *>(page)); });
         const PageBox box(bounds(page));
-        QVariantList pageNotes, pageFields;
-        for (auto *a = MU(pdf_first_annot(ctx, page)); a; a = MU(pdf_next_annot(ctx, a))) {
-            if (ours(a)) {
-                ownPages.insert(i);
-                continue;
-            }
-            pageNotes.append(annotation(a, i, box));
+        reviewPages.insert(i);
+        QVariantList pageNotes, pageFields, links;
+        fz_matrix ctm;
+        MU(pdf_page_transform(ctx, page, nullptr, &ctm));
+        QMap<int, pdf_annot *> native;
+        for (auto *a = MU(pdf_first_annot(ctx, page)); a; a = MU(pdf_next_annot(ctx, a)))
+            native.insert(number(MU(pdf_annot_obj(ctx, a))), a);
+        // Walk /Annots itself. The native iterator deliberately skips links,
+        // popups and some unfamiliar subtypes. Keep those associations too.
+        const int count = MU(pdf_array_len(ctx, array));
+        QSet<int> widgetNumbers;
+        for (int n = 0; n < count; ++n) {
+            auto *item = MU(pdf_array_get(ctx, array, n));
+            if (!item) continue;
+            if (!MU(pdf_is_dict(ctx, item))) throw QStringLiteral("批注对象无效");
+            const auto type = name(item, "Subtype");
+            if (type == u"Widget") { widgetNumbers.insert(number(item)); continue; }
+            if (manages(text(item, "NM"))) { ownPages.insert(i); continue; }
+            if (type == u"Popup" && manages(text(get(item, "Parent"), "NM"))) continue;
+            auto note = annotation(item, i, box, ctm, native.value(number(item)));
+            if (type == u"Popup" || type == u"Link") links.append(note);
+            else pageNotes.append(note);
         }
-        for (auto *a = MU(pdf_first_widget(ctx, page)); a; a = MU(pdf_next_widget(ctx, a)))
-            pageFields.append(field(a, i, box));
+        for (auto *a = MU(pdf_first_widget(ctx, page)); a; a = MU(pdf_next_widget(ctx, a))) {
+            auto data = field(a, i, box);
+            widgetNumbers.remove(data.value(QStringLiteral("number")).toInt());
+            pageFields.append(data);
+        }
+        if (!widgetNumbers.isEmpty()) throw QStringLiteral("无法解析的表单控件");
         if (!pageNotes.isEmpty()) notes.insert(i, pageNotes);
         if (!pageFields.isEmpty()) widgets.insert(i, pageFields);
+        if (!links.isEmpty()) associated.insert(i, links);
     }
 
     void edit(const Edit &change)
@@ -342,16 +405,74 @@ struct PdfWorkspace::Impl {
             const int limit = data.value(QStringLiteral("limit")).toInt();
             if ((limit > 0 && v.toUcs4().size() > limit) || v.size() > 262144 || v.contains(QChar::Null))
                 throw QStringLiteral("表单内容超过字段限制或含无效字符");
-            if (type == QStringLiteral("choice") && !data.value(QStringLiteral("values")).toStringList().contains(v))
+            if (type == u"text" && !data.value(QStringLiteral("multiline")).toBool() && (v.contains(QLatin1Char('\r')) || v.contains(QLatin1Char('\n'))))
+                throw QStringLiteral("单行字段不能含换行符");
+            if (type == u"multi") {
+                const auto selections = QJsonDocument::fromJson(v.toUtf8());
+                if (!selections.isArray()) throw QStringLiteral("多选值格式无效");
+                const auto possible = data.value(QStringLiteral("values")).toStringList();
+                QSet<int> selected;
+                for (const auto &item : selections.array()) {
+                    const int index = int(possible.indexOf(item.toString()));
+                    if (!item.isString() || index < 0) throw QStringLiteral("多选字段包含无效选项");
+                    selected.insert(index);
+                }
+                // A widget without /T inherits the field's /V and /I.
+                auto *fieldObj = get(obj, "T") || !get(obj, "Parent") ? obj : get(obj, "Parent");
+                auto *values = MU(pdf_dict_put_array(ctx, fieldObj, PDF_NAME(V), int(selected.size())));
+                auto *indices = MU(pdf_dict_put_array(ctx, fieldObj, PDF_NAME(I), int(selected.size())));
+                for (int k = 0; k < possible.size(); ++k) {
+                    if (!selected.contains(k)) continue;
+                    const auto utf = possible.at(k).toUtf8();
+                    MU(pdf_array_push_text_string(ctx, values, utf.constData()));
+                    MU(pdf_array_push_int(ctx, indices, k));
+                }
+                if (selected.isEmpty()) {
+                    MU(pdf_dict_dels(ctx, fieldObj, "I"));
+                    MU(pdf_dict_dels(ctx, fieldObj, "V"));
+                }
+                MU(pdf_annot_request_resynthesis(ctx, w));
+                MU(pdf_update_annot(ctx, w));
+                nativepdf::markListSelection(ctx, doc, obj, selected);
+                return;
+            }
+            if (type == QStringLiteral("choice") && !data.value(QStringLiteral("editable")).toBool()
+                && !data.value(QStringLiteral("values")).toStringList().contains(v))
                 throw QStringLiteral("请选择列表中的值");
             if ((type == QStringLiteral("check") || type == QStringLiteral("radio")) &&
                 v != data.value(QStringLiteral("on")).toString() && !(v == QStringLiteral("Off") && type == QStringLiteral("check")))
                 throw QStringLiteral("无效的表单选项");
             const auto value = v.toUtf8();
+            if (type == u"check" || type == u"radio") {
+                auto *ownerField = get(obj, "T") || !get(obj, "Parent") ? obj : get(obj, "Parent");
+                auto *kids = get(ownerField, "Kids");
+                const int count = MU(pdf_array_len(ctx, kids));
+                const bool unison = data.value(QStringLiteral("flags")).toInt() & PDF_BTN_FIELD_IS_RADIOS_IN_UNISON;
+                // Button values are names, not PDF text strings. Keep the
+                // producer's existing /AP states and select the right /AS.
+                MU(pdf_dict_put_name(ctx, ownerField, PDF_NAME(V), value.constData()));
+                for (int k = 0; k < qMax(1, count); ++k) {
+                    auto *child = count ? MU(pdf_array_get(ctx, kids, k)) : obj;
+                    auto *states = get(get(child, "AP"), "N");
+                    const bool match = number(child) == change.number ||
+                        ((type == u"check" || unison) && get(states, value.constData()));
+                    MU(pdf_dict_put_name(ctx, child, PDF_NAME(AS), match ? value.constData() : "Off"));
+                }
+                return;
+            }
             // Do not execute document-provided scripts or submit form actions.
             if (!MU(pdf_set_annot_field_value(ctx, doc, w, value.constData(), 1)))
                 throw QStringLiteral("表单拒绝此值");
-            MU(pdf_update_page(ctx, page));
+            if (type == u"choice") {
+                auto *ownerField = get(obj, "T") || !get(obj, "Parent") ? obj : get(obj, "Parent");
+                const auto index = data.value(QStringLiteral("values")).toStringList().indexOf(v);
+                if (index < 0) MU(pdf_dict_dels(ctx, ownerField, "I"));
+                else {
+                    auto *indices = MU(pdf_dict_put_array(ctx, ownerField, PDF_NAME(I), 1));
+                    MU(pdf_array_push_int(ctx, indices, index));
+                }
+            }
+            MU(pdf_update_annot(ctx, w));
             return;
         }
         throw QStringLiteral("无法定位表单字段");
@@ -430,9 +551,12 @@ struct PdfWorkspace::Impl {
         const auto subject = a.text.left(4096).toUtf8();
         MU(pdf_dict_put_text_string(ctx, obj, PDF_NAME(NM), id.constData()));
         MU(pdf_dict_put_text_string(ctx, obj, PDF_NAME(Subj), subject.constData()));
-        MU(pdf_set_annot_author(ctx, annot, "MoRead"));
+        if (!existing) {
+            const auto author = QSettings().value(QStringLiteral("preferences/pdfAuthor"), QStringLiteral("MoRead")).toString().toUtf8();
+            MU(pdf_set_annot_author(ctx, annot, author.constData()));
+        }
         MU(pdf_set_annot_contents(ctx, annot, contents.constData()));
-        if (a.createdAt > 0) MU(pdf_set_annot_creation_date(ctx, annot, a.createdAt / 1000));
+        if (!existing && a.createdAt > 0) MU(pdf_set_annot_creation_date(ctx, annot, a.createdAt / 1000));
         const auto now = QDateTime::currentSecsSinceEpoch();
         MU(pdf_set_annot_modification_date(ctx, annot, now));
         const int flags = MU(pdf_annot_flags(ctx, annot)) | PDF_ANNOT_IS_PRINT;
@@ -503,11 +627,12 @@ struct PdfWorkspace::Impl {
             }
             for (auto a = it->cbegin(); a != it->cend(); ++a)
                 writeOne(page, box, **a, kept.value(a.key()));
-            MU(pdf_update_page(ctx, page));
         }
         pdf_write_options opts = pdf_default_write_options;
         opts.do_encrypt = PDF_ENCRYPT_KEEP;
-        opts.do_compress = 1;
+        opts.do_incremental = 1;
+        opts.do_appearance = 0;
+        opts.do_garbage = 0;
         const auto pathBytes = out.toUtf8();
         MU(pdf_save_document(ctx, doc, pathBytes.constData(), &opts));
     }
@@ -606,6 +731,12 @@ QVariantList PdfWorkspace::annotations() const
     if (d) for (const auto &list : std::as_const(d->notes)) result.append(list);
     return result;
 }
+QVariantList PdfWorkspace::associatedObjects() const
+{
+    QVariantList result;
+    if (d) for (const auto &list : std::as_const(d->associated)) result.append(list);
+    return result;
+}
 QVariantMap PdfWorkspace::interactiveItem(int page, const QPointF &point) const
 {
     if (!d || page < 0 || page >= d->pages) return {};
@@ -628,7 +759,24 @@ QVariantMap PdfWorkspace::interactiveItem(int page, const QPointF &point) const
 QVariantList PdfWorkspace::fields() const
 {
     QVariantList result;
-    if (d) for (const auto &list : std::as_const(d->widgets)) result.append(list);
+    if (!d) return result;
+    QSet<int> displayed, signatures;
+    for (const auto &list : std::as_const(d->widgets)) {
+        result.append(list);
+        for (const auto &item : list) {
+            const auto row = item.toMap();
+            if (row.value(QStringLiteral("kind")).toString() != u"signature") continue;
+            displayed.insert(row.value(QStringLiteral("number")).toInt());
+            displayed.insert(row.value(QStringLiteral("parent")).toInt());
+            signatures.insert(row.value(QStringLiteral("signatureRef")).toInt());
+        }
+    }
+    if (d->scanned == d->pages) {
+        for (auto it = d->independentSignatures.cbegin(); it != d->independentSignatures.cend(); ++it) {
+            const int value = it->value(QStringLiteral("signatureRef")).toInt();
+            if (!displayed.contains(it.key()) && (!value || !signatures.contains(value))) result.append(*it);
+        }
+    }
     return result;
 }
 QVariantList PdfWorkspace::layers() const { return d ? d->layerList : QVariantList(); }
@@ -693,7 +841,8 @@ void PdfWorkspace::trim()
     fz_empty_store(d->ctx);
 }
 
-bool PdfWorkspace::writeCopy(const QString &path, const QList<AnnotationRecord> &records, QString *error) const
+bool PdfWorkspace::writeCopy(const QString &path, const QList<AnnotationRecord> &records, QString *error,
+                             const QSet<int> &ocrPages, const QString &ocrStamp) const
 {
     try {
         if (!sourceUnchanged()) throw QStringLiteral("原文件已被其他程序修改，请重新打开后再保存");
@@ -703,11 +852,29 @@ bool PdfWorkspace::writeCopy(const QString &path, const QList<AnnotationRecord> 
             throw QStringLiteral("暂存路径不能与原件相同");
         // Mutate a separate native document. A failed operation cannot affect
         // the live view or consume pending form edits.
+        if (QFileInfo::exists(path)) throw QStringLiteral("PDF 暂存文件已经存在");
+        if (!d->info.value(QStringLiteral("incremental")).toBool())
+            throw QStringLiteral("文件需要修复，无法无损增量保存。已保留原件。");
+        if (!QFile::copy(d->path, path)) throw QStringLiteral("无法建立 PDF 暂存副本");
+        bool done = false;
+        const auto removeFailed = qScopeGuard([&] { if (!done) QFile::remove(path); });
+        QFile::setPermissions(path, QFile::permissions(path) | QFileDevice::WriteOwner);
         Impl out;
-        out.load(d->path, d->password, d->bookId);
+        out.load(path, d->password, d->bookId);
         out.managed = d->managed;
         for (const auto &edit : std::as_const(d->edits)) out.edit(edit);
+        if (!ocrPages.isEmpty()) {
+            if (d->signedPdf || d->info.value(QStringLiteral("encrypted")).toBool() ||
+                !d->info.value(QStringLiteral("canEdit")).toBool() || !d->info.value(QStringLiteral("canCopy")).toBool() ||
+                ocrStamp.isEmpty() || LibraryStore::ocrRevision(d->path) != ocrStamp)
+                throw QStringLiteral("受保护、已签名或已变化的文件不能嵌入识别结果");
+            nativepdf::addTextLayers(out.ctx, out.doc, d->bookId, ocrStamp, ocrPages);
+        }
         out.write(path, records, d->ownPages);
+        QSet<QString> managed = d->managed;
+        for (const auto &a : records) managed.insert(a.id);
+        nativepdf::preserveReviews(d->ctx, d->path, path, d->password, d->reviewPages, d->owner, managed);
+        done = true;
         return true;
     } catch (const QString &e) {
         if (error) *error = e;
@@ -728,6 +895,7 @@ bool PdfWorkspace::scan(int) { return true; }
 QVariantMap PdfWorkspace::properties() const { return {}; }
 QVariantList PdfWorkspace::objects(int) const { return {}; }
 QVariantList PdfWorkspace::annotations() const { return {}; }
+QVariantList PdfWorkspace::associatedObjects() const { return {}; }
 QVariantMap PdfWorkspace::interactiveItem(int, const QPointF &) const { return {}; }
 QVariantList PdfWorkspace::fields() const { return {}; }
 QVariantList PdfWorkspace::layers() const { return {}; }
@@ -736,7 +904,7 @@ QVariantList PdfWorkspace::edits() const { return {}; }
 bool PdfWorkspace::setLayer(int, bool) { return false; }
 bool PdfWorkspace::setField(int, int, const QString &, QString *) { return false; }
 QImage PdfWorkspace::render(int, const QSize &, int, const QRect &) { return {}; }
-bool PdfWorkspace::writeCopy(const QString &, const QList<AnnotationRecord> &, QString *) const { return false; }
+bool PdfWorkspace::writeCopy(const QString &, const QList<AnnotationRecord> &, QString *, const QSet<int> &, const QString &) const { return false; }
 void PdfWorkspace::markExported() {}
 void PdfWorkspace::trim() {}
 #endif
