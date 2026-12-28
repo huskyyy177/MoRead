@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "PdfReview.h"
 #ifdef MOREAD_HAS_MUPDF
 #include <QScopeGuard>
@@ -28,7 +29,7 @@ QByteArray dictionaryBytes(fz_context *ctx, pdf_obj *obj)
     size_t size = 0;
     auto *bytes = MU(pdf_sprint_obj(ctx, nullptr, 0, &size, direct, 1, 1));
     const auto free = qScopeGuard([&] { fz_free(ctx, bytes); });
-    if (size > (32u << 20)) throw QStringLiteral("批注字典过大，已停止写入");
+    if (size > (32u << 20)) throw uiTr("批注字典过大，已停止写入");
     return QByteArray(bytes, qsizetype(size));
 }
 
@@ -66,7 +67,7 @@ struct ReviewGuard {
     bool sameObject(pdf_obj *a, pdf_obj *b, int depth)
     {
         if (!a || !b) return !a && !b;
-        if (--budget < 0 || depth > 48) throw QStringLiteral("批注关联层级或资源数量超出安全范围");
+        if (--budget < 0 || depth > 48) throw uiTr("批注关联层级或资源数量超出安全范围");
         const auto id = ref(ctx, a);
         if (id != ref(ctx, b) || MU(pdf_to_gen(ctx, a)) != MU(pdf_to_gen(ctx, b))) return false;
         if (id && visited.contains(id)) return true;
@@ -128,7 +129,7 @@ struct Restore {
     bool changed = false;
 
     void check(int depth) {
-        if (--budget < 0 || depth > 48) throw QStringLiteral("原批注关联资源过多，未能还原");
+        if (--budget < 0 || depth > 48) throw uiTr("原批注关联资源过多，未能还原");
     }
     pdf_obj *bind(pdf_obj *obj, int depth)
     {
@@ -176,7 +177,7 @@ struct Restore {
             auto *source = MU(pdf_resolve_indirect(ctx, old));
             const bool stream = MU(pdf_is_stream(ctx, old));
             if (!source || id >= MU(pdf_xref_len(ctx, doc)) || stream != bool(MU(pdf_is_stream(ctx, dest))))
-                throw QStringLiteral("原批注的对象引用不再有效");
+                throw uiTr("原批注的对象引用不再有效");
             if (dictionaryBytes(ctx, old) != dictionaryBytes(ctx, dest) || (stream && !sameStream(ctx, old, dest))) {
                 auto *copy = bind(source, 0);
                 const auto dropCopy = qScopeGuard([&] { pdf_drop_obj(ctx, copy); });
@@ -185,7 +186,7 @@ struct Restore {
                     auto *length = get(ctx, old, "Length");
                     const auto size = MU(pdf_to_int64(ctx, length));
                     if (size < 0 || size > (64 << 20) || (bytes += size) > (256 << 20))
-                        throw QStringLiteral("需还原的原始外观或附件过大");
+                        throw uiTr("需还原的原始外观或附件过大");
                     auto *buf = MU(pdf_load_raw_stream(ctx, old));
                     const auto dropBuffer = qScopeGuard([&] { fz_drop_buffer(ctx, buf); });
                     MU(pdf_update_stream(ctx, doc, dest, buf, 1));
@@ -209,13 +210,18 @@ struct Restore {
     }
 };
 
-pdf_document *openReview(fz_context *ctx, const QString &path, const QString &password)
+pdf_document *openReview(fz_context *ctx, const QString &path, const QString &password, QByteArrayView mapping = {})
 {
     const auto file = path.toUtf8(), key = password.toUtf8();
-    auto *doc = MU(pdf_open_document(ctx, file.constData()));
+    pdf_document *doc = nullptr;
+    if (!mapping.isEmpty()) {
+        auto *stream = MU(fz_open_memory(ctx, reinterpret_cast<const unsigned char *>(mapping.data()), size_t(mapping.size())));
+        const auto close = qScopeGuard([&] { fz_drop_stream(ctx,stream); });
+        doc = MU(pdf_open_document_with_stream(ctx,stream));
+    } else doc = MU(pdf_open_document(ctx, file.constData()));
     auto failed = qScopeGuard([&] { pdf_drop_document(ctx, doc); });
     if (MU(pdf_needs_password(ctx, doc)) && !MU(pdf_authenticate_password(ctx, doc, key.constData())))
-        throw QStringLiteral("无法读取增量保存后的文档");
+        throw uiTr("无法读取增量保存后的文档");
     failed.dismiss();
     return doc;
 }
@@ -318,18 +324,18 @@ QString restorePdfiumReviews(fz_context *ctx, const QString &original, const QSt
     const auto dropAfter = qScopeGuard([&] { pdf_drop_document(ctx, after); });
     Restore restore{ctx, after};
     const auto count = MU(pdf_count_pages(ctx, before));
-    if (count != MU(pdf_count_pages(ctx, after))) throw QStringLiteral("页面数量已变化");
+    if (count != MU(pdf_count_pages(ctx, after))) throw uiTr("页面数量已变化");
     for (int i = 0; i < count; ++i) {
         auto *source = get(ctx, MU(pdf_lookup_page_obj(ctx, before, i)), "Annots");
         auto *target = get(ctx, MU(pdf_lookup_page_obj(ctx, after, i)), "Annots");
         const auto n = MU(pdf_array_len(ctx, source));
-        if (n != MU(pdf_array_len(ctx, target))) throw QStringLiteral("原始批注或表单数量发生变化");
+        if (n != MU(pdf_array_len(ctx, target))) throw uiTr("原始批注或表单数量发生变化");
         for (int j = 0; j < n; ++j) {
             auto *obj = MU(pdf_array_get(ctx, source, j));
             if (!obj || name(ctx, obj, "Subtype") == u"Widget") continue;
             auto *dest = MU(pdf_array_get(ctx, target, j));
             if (ref(ctx, obj) != ref(ctx, dest) || name(ctx, obj, "Subtype") != name(ctx, dest, "Subtype"))
-                throw QStringLiteral("原始批注编号或类型发生变化");
+                throw uiTr("原始批注编号或类型发生变化");
             if (!ref(ctx, obj) && dictionaryBytes(ctx, obj) != dictionaryBytes(ctx, dest)) {
                 auto *copy = restore.bind(obj, 0);
                 const auto dropCopy = qScopeGuard([&] { pdf_drop_obj(ctx, copy); });
@@ -340,7 +346,7 @@ QString restorePdfiumReviews(fz_context *ctx, const QString &original, const QSt
         }
     }
     if (!restore.changed) return written;
-    if (!MU(pdf_can_be_saved_incrementally(ctx, after))) throw QStringLiteral("副本无法增量还原批注");
+    if (!MU(pdf_can_be_saved_incrementally(ctx, after))) throw uiTr("副本无法增量还原批注");
     const auto path = written + QStringLiteral(".review.pdf");
     const auto bytes = path.toUtf8();
     pdf_write_options options = pdf_default_write_options;
@@ -352,10 +358,10 @@ QString restorePdfiumReviews(fz_context *ctx, const QString &original, const QSt
 }
 
 void preserveReviews(fz_context *ctx, const QString &original, const QString &written, const QString &password,
-                     const QSet<int> &pages, const QString &owner, const QSet<QString> &managed)
+                     const QSet<int> &pages, const QString &owner, const QSet<QString> &managed, QByteArrayView mapping)
 {
     if (pages.isEmpty()) return;
-    auto *before = openReview(ctx, original, password);
+    auto *before = openReview(ctx, original, password, mapping);
     const auto releaseBefore = qScopeGuard([&] { pdf_drop_document(ctx, before); });
     auto *after = openReview(ctx, written, password);
     const auto releaseAfter = qScopeGuard([&] { pdf_drop_document(ctx, after); });
@@ -364,11 +370,11 @@ void preserveReviews(fz_context *ctx, const QString &original, const QString &wr
     for (int page : pages) {
         const auto left = guard.reviews(before, page, oldRefs);
         const auto right = guard.reviews(after, page, newRefs);
-        if (left.size() != right.size()) throw QStringLiteral("第 %1 页原批注数量变化，未替换文件").arg(page + 1);
+        if (left.size() != right.size()) throw uiTr("第 %1 页原批注数量变化，未替换文件").arg(page + 1);
         for (int k = 0; k < left.size(); ++k) {
             auto *item = left.at(k);
             if (!guard.sameObject(item, right.at(k), 0))
-                throw QStringLiteral("第 %1 页批注 #%2 的内容、外观或关联资源发生变化，未替换文件")
+                throw uiTr("第 %1 页批注 #%2 的内容、外观或关联资源发生变化，未替换文件")
                     .arg(page + 1).arg(ref(ctx, item));
             for (const auto key : {"IRT", "Parent", "Popup"}) {
                 const int target = ref(ctx, get(ctx, item, key));
@@ -378,7 +384,7 @@ void preserveReviews(fz_context *ctx, const QString &original, const QString &wr
     }
     for (int id : std::as_const(parents))
         if (oldRefs.contains(id) && !newRefs.contains(id))
-            throw QStringLiteral("批注 #%1 仍被第三方回复或弹窗引用，已停止删除").arg(id);
+            throw uiTr("批注 #%1 仍被第三方回复或弹窗引用，已停止删除").arg(id);
 }
 } // namespace mread::nativepdf
 #endif

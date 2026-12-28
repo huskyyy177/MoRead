@@ -15,7 +15,7 @@ Window {
     minimumWidth: 820
     minimumHeight: 480
     visible: true
-    title: "墨阅 MoRead · 本地电子书阅读器"
+    title: qsTranslate("MoRead", "墨阅 MoRead · 本地电子书阅读器")
     color: Theme.bg
 
     property string view: "library"
@@ -98,7 +98,7 @@ Window {
         let primaryFree = !tabs.some(tab => tab.primary)
         let tab = tabFactory.createObject(workspace, { primary: primaryFree })
         if (!tab) {
-            showToast("无法创建阅读标签", "info")
+            showToast(qsTranslate("MoRead", "无法创建阅读标签"), "info")
             return
         }
         if (!tab.pane.begin(id) && tabs.length && !tab.engine.pdfPasswordRequired) {
@@ -134,7 +134,7 @@ Window {
         pageOffset = rightTab.engine.parallelPosition(false) - leftTab.engine.parallelPosition(false)
         paired = !paired
         if (paired && parallel.byContent) parallel.follow(activeTab === leftTab)
-        if (paired) showToast(parallel.byContent ? "已按正文位置和对照点联动" : "已保持当前页差，翻页和滚动将联动", "columns_2")
+        if (paired) showToast(parallel.byContent ? qsTranslate("MoRead", "已按正文位置和对照点联动") : qsTranslate("MoRead", "已保持当前页差，翻页和滚动将联动"), "columns_2")
     }
 
     function openParallel() { if (split) parallel.open() }
@@ -209,15 +209,15 @@ Window {
         for (var i = 0; i < urls.length; ++i)
             arr.push(urls[i])
         if (!library.startImport(arr, !!linked, !!openFirst) && !library.loadError)
-            toast.show("已有导入任务，请稍后再试", "info")
+            toast.show(qsTranslate("MoRead", "已有导入任务，请稍后再试"), "info")
     }
 
     function reportImport(res) {
         var summary = []
-        if (res.canceled) summary.push("已取消后续导入")
-        if (res.added > 0) summary.push((res.linked ? "已引用 " : "已导入 ") + res.added + " 本")
-        if (res.duplicates > 0) summary.push("已跳过 " + res.duplicates + " 本重复图书")
-        if (res.failed > 0) summary.push(res.failed + " 个文件未导入")
+        if (res.canceled) summary.push(qsTranslate("MoRead", "已取消后续导入"))
+        if (res.added > 0) summary.push((res.linked ? qsTranslate("MoRead", "已引用 ") : qsTranslate("MoRead", "已导入 ")) + res.added + qsTranslate("MoRead", " 本"))
+        if (res.duplicates > 0) summary.push(qsTranslate("MoRead", "已跳过 ") + res.duplicates + qsTranslate("MoRead", " 本重复图书"))
+        if (res.failed > 0) summary.push(res.failed + qsTranslate("MoRead", " 个文件未导入"))
         if (res.openFirst && !res.canceled && res.firstId) {
             appWindow.openBook(res.firstId)
             if (res.failed === 0 && res.added + res.duplicates === 1)
@@ -228,7 +228,7 @@ Window {
             importReport.errors = res.errors
             importReport.open()
         } else {
-            toast.show(summary.join("，") || "未找到支持的图书文件", res.added ? "circle_check" : "info")
+            toast.show(summary.join("，") || qsTranslate("MoRead", "未找到支持的图书文件"), res.added ? "circle_check" : "info")
         }
     }
 
@@ -242,6 +242,25 @@ Window {
     }
 
     function showSettings(section = 0) { preferences.show(section) }
+
+    function inspectDocument(engine = null, path = "") {
+        inspectionLoader.active = true
+        if (inspectionLoader.item)
+            inspectionLoader.item.begin(engine || appWindow.primaryEngine, !!engine, path)
+    }
+    readonly property bool inspecting: !!inspectionLoader.item && inspectionLoader.item.visible
+    Loader {
+        id: inspectionLoader
+        active: false
+        sourceComponent: DocumentInspection {
+            onClosed: Qt.callLater(() => { if (!appWindow.inspecting) inspectionLoader.active = false })
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+I"
+        enabled: appWindow.tabsEnabled && (appWindow.view === "library" || (appWindow.currentPane && appWindow.currentPane.canUseShortcuts))
+        onActivated: appWindow.inspectDocument(appWindow.view === "reader" ? appWindow.activeTab.engine : null)
+    }
 
     function checkForUpdates() {
         updateDialog.open()
@@ -301,7 +320,8 @@ Window {
     }
     LibraryPage {
         id: libraryPage
-        updateOpen: updateDialog.visible || preferences.visible
+        updateOpen: updateDialog.visible || preferences.visible || appWindow.inspecting
+        onInspectionRequested: path => appWindow.inspectDocument(null, path)
         onSettingsRequested: appWindow.showSettings()
         onCheckUpdatesRequested: appWindow.checkForUpdates()
         releaseBooks: (ids) => appWindow.releaseBooks(ids)
@@ -398,7 +418,8 @@ Window {
                 id: content
                 anchors.fill: parent
                 reader: tabHost.engine
-                currentPane: tabHost === appWindow.activeTab && !parallel.visible && !updateDialog.visible && !preferences.visible
+                currentPane: tabHost === appWindow.activeTab && !parallel.visible && !updateDialog.visible && !preferences.visible && !appWindow.inspecting
+                onInspectionRequested: appWindow.inspectDocument(tabHost.engine)
                 onSettingsRequested: which => appWindow.showSettings(which)
                 inSplit: tabHost.inPair
                 onCheckUpdatesRequested: appWindow.checkForUpdates()
@@ -470,7 +491,7 @@ Window {
                 compact: true
                 primary: false
                 outline: true
-                text: "取消导入"
+                text: qsTranslate("MoRead", "取消导入")
                 Layout.alignment: Qt.AlignRight
                 onClicked: library.cancelImport()
             }
@@ -519,7 +540,7 @@ Window {
             PillButton {
                 objectName: "closeImportReport"
                 Layout.alignment: Qt.AlignRight
-                text: "知道了"
+                text: qsTranslate("MoRead", "知道了")
                 compact: true
                 onClicked: importReport.close()
             }
@@ -555,7 +576,7 @@ Window {
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "松开鼠标，把书放进书架"
+                text: qsTranslate("MoRead", "松开鼠标，把书放进书架")
                 color: Theme.ink
                 font.family: Theme.displayFont
                 font.pixelSize: 30
@@ -563,7 +584,7 @@ Window {
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "支持 EPUB · PDF · MOBI · TXT · FB2 · DOCX · Markdown · HTML · CBZ"
+                text: qsTranslate("MoRead", "支持 EPUB · PDF · MOBI · TXT · FB2 · DOCX · Markdown · HTML · CBZ")
                 color: Theme.muted
                 font.family: Theme.uiFont
                 font.pixelSize: 14
@@ -593,7 +614,7 @@ Window {
         id: toast
         onOpenFolder: (path) => {
             if (!library.openOutputFolder(path))
-                toast.show("无法打开文件夹，文件已保存到 " + path, "info")
+                toast.show(qsTranslate("MoRead", "无法打开文件夹，文件已保存到 ") + path, "info")
         }
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom

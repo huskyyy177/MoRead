@@ -26,6 +26,7 @@ signals:
 private:
     void next();
     void local();
+    void launchLocal();
     QPointer<QProcess> m_worker;
     void fail(const QString &message, bool mayRetry = true);
     QNetworkAccessManager m_manager;

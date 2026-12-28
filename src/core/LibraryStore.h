@@ -144,11 +144,16 @@ public:
     static qint64 totalReadingSeconds();
     static qint64 todayReadingSeconds();
     static int sessionCount();
+    static QVariantList pendingOcr();
+    static bool setPendingOcr(const QString &id, const QVariantMap &job);
     static QString ocrRevision(const QString &path);
     static bool hasOcrPage(const QString &id, const QString &stamp, int page, bool withText = true);
     static QSet<int> ocrPages(const QString &id, const QString &stamp, bool withText = true);
     static WordLayer ocrLayer(const QString &id, const QString &stamp, int page);
-    static bool storeOcr(const QString &id, const QString &stamp, int page, const WordLayer &layer);
+    static QVariantList ocrHistory(const QString &id, const QString &stamp, int page);
+    static WordLayer previousOcr(const QString &id, const QString &stamp, int page, qint64 version);
+    static bool storeOcr(const QString &id, const QString &stamp, int page, const WordLayer &layer,
+                         const QString &expected = {}, bool preserveExisting = false, bool protectCorrections = false);
     static bool retagOcrAfterReview(const QString &id, const QString &before, const QString &after);
     static bool clearOcr(const QString &id = {}, const QString &keep = {});
     static QVariantMap ocrStats();

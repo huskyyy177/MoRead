@@ -15,6 +15,9 @@ public:
     ~PdfWorkspace();
     bool open(const QString &path, const QString &password, const QString &bookId, QString *error,
               const QSet<QString> &managed = {});
+    // The mapped file stays read-only and must outlive the workspace.
+    bool openMemory(QByteArrayView mapping, const QString &password, const QString &bookId, QString *error,
+                    const QSet<QString> &managed = {});
     bool available() const;
     bool sourceUnchanged() const;
     bool scan(int milliseconds = 6);
@@ -35,7 +38,8 @@ public:
     // Writes a new PDF at an unused staging path. Callers perform the atomic
     // replacement after releasing open file handles on Windows.
     bool writeCopy(const QString &path, const QList<AnnotationRecord> &records, QString *error,
-                   const QSet<int> &ocrPages = {}, const QString &ocrStamp = {}) const;
+                   const QSet<int> &ocrPages = {}, const QString &ocrStamp = {},
+                   const QMap<int, WordLayer> *supplied = nullptr, const QString &author = {}) const;
     void markExported();
 
 private:

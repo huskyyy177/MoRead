@@ -116,6 +116,9 @@ protected:
         }
         reader = std::make_unique<ReaderEngine>(library.get());
         qml = std::make_unique<QQmlApplicationEngine>();
+        connect(library.get(), &LibraryModel::preferenceChanged, qml.get(), [this](const QString &key) {
+            if (key == u"uiLanguage") qml->retranslate();
+        });
         connect(qml.get(), &QQmlEngine::warnings, this, [this](const QList<QQmlError> &errors) {
             for (const auto &error : errors)
                 warnings.append(error.toString());

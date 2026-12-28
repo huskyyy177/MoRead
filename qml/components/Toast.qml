@@ -17,7 +17,15 @@ Item {
         message = msg
         iconName = icon || "info"
         opacity = 1.0
+        if (library.preferences.readerAnnouncements) root.Accessible.announce(msg)
         timer.restart()
+    }
+
+    Connections {
+        target: library
+        function onPreferenceChanged(key) {
+            if (key === "uiLanguage" && !root.outputPath) { timer.stop(); root.opacity = 0 }
+        }
     }
 
     Behavior on opacity { NumberAnimation { duration: 180 } }
@@ -61,7 +69,7 @@ Item {
         Text {
             visible: root.outputPath.length > 0
             anchors.verticalCenter: parent.verticalCenter
-            text: "打开文件夹"
+            text: qsTranslate("MoRead", "打开文件夹")
             color: root.dark ? "#E8C98F" : Theme.accent
             font { family: Theme.uiFont; pixelSize: 14; underline: true }
             MouseArea {

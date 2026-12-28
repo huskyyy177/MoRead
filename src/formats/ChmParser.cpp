@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "../core/BookLoader.h"
 #include "../core/HtmlConverter.h"
 #include "../core/TextUtils.h"
@@ -80,14 +81,14 @@ BookData parseChm(const QString &path)
 {
 #ifndef MOREAD_HAS_MSPACK
     Q_UNUSED(path);
-    throw BookLoadError(QStringLiteral("此安装包缺少 CHM 读取组件"));
+    throw BookLoadError(uiTr("此安装包缺少 CHM 读取组件"));
 #else
     MemoryChm system(path);
     auto *reader = mspack_create_chm_decompressor(&system);
-    if (!reader) throw BookLoadError(QStringLiteral("CHM 组件初始化失败"));
+    if (!reader) throw BookLoadError(uiTr("CHM 组件初始化失败"));
     const auto done = qScopeGuard([&] { mspack_destroy_chm_decompressor(reader); });
     auto *header = reader->open(reader, "input");
-    if (!header) throw BookLoadError(QStringLiteral("无法打开 CHM 目录"));
+    if (!header) throw BookLoadError(uiTr("无法打开 CHM 目录"));
     const auto close = qScopeGuard([&] { reader->close(reader, header); });
     QHash<QString, mschmd_file *> files;
     QStringList docs;
@@ -100,14 +101,14 @@ BookData parseChm(const QString &path)
         if (formatFromExtension(QFileInfo(key).suffix()) == BookFormat::Html) docs.append(key);
         files.insert(key, f);
     }
-    if (docs.isEmpty()) throw BookLoadError(QStringLiteral("此 CHM 没有可读的 HTML 章节"));
+    if (docs.isEmpty()) throw BookLoadError(uiTr("此 CHM 没有可读的 HTML 章节"));
     std::sort(docs.begin(), docs.end(), [&](const QString &a, const QString &b) { return files.value(a)->offset < files.value(b)->offset; });
     qsizetype consumed = 0;
     auto read = [&](const QString &key) -> QByteArray {
         auto *f = files.value(key.toCaseFolded());
         if (!f) return {};
         if ((consumed += f->length) > 384 * 1024 * 1024)
-            throw BookLoadError(QStringLiteral("CHM 资源内容过大"));
+            throw BookLoadError(uiTr("CHM 资源内容过大"));
         system.output.clear();
         if (reader->extract(reader, f, "entry") != MSPACK_ERR_OK || system.output.size() != f->length) return {};
         return std::move(system.output);
@@ -195,7 +196,7 @@ BookData parseChm(const QString &path)
         book.wordCount += estimateWordCount(plain);
         book.chapters.append(std::move(chapter));
     }
-    if (book.chapters.isEmpty()) throw BookLoadError(QStringLiteral("CHM 无法提取可读的章节"));
+    if (book.chapters.isEmpty()) throw BookLoadError(uiTr("CHM 无法提取可读的章节"));
     return book;
 #endif
 }

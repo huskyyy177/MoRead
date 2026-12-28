@@ -1,6 +1,7 @@
 #pragma once
 #include "TextProjection.h"
 #include "VerticalLayout.h"
+#include "FixedPage.h"
 #include "InlineTypesetter.h"
 #include <QTextDocument>
 #include <QImage>
@@ -17,6 +18,7 @@ public:
     std::map<int, std::unique_ptr<BookTextDocument>> fragments;
     TextProjection projection;
     std::unique_ptr<VerticalLayout> vertical;
+    std::unique_ptr<MixedPageLayout> plate;
     InlineTypesetter *typesetter = nullptr;
     explicit BookTextDocument(const QHash<QString, QByteArray> *resources, QObject *parent = nullptr)
         : QTextDocument(parent)
@@ -41,7 +43,8 @@ protected:
                     return img;
             }
         }
-        return QTextDocument::loadResource(type, name);
+        // Never delegate arbitrary publication URLs to Qt's default loader.
+        return {};
     }
 
 private:

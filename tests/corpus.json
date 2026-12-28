@@ -1,0 +1,18 @@
+{
+  "schema": "moread/corpus-1",
+  "cases": [
+    {"id":"epub-reflow","path":"samples/01_山海小记.epub","format":"EPUB","state":"open","layout":"flow","minUnits":2},
+    {"id":"mobi-chapters","path":"samples/02_长夜将明.mobi","format":"MOBI","state":"open","layout":"flow"},
+    {"id":"txt-headings","path":"samples/03_星光下的信.txt","format":"TXT","state":"open","layout":"flow"},
+    {"id":"fb2-book","path":"samples/04_量子花园.fb2","format":"FB2","state":"open","layout":"flow"},
+    {"id":"markdown-book","path":"samples/05_把时间还给生活.md","format":"MARKDOWN","state":"open","layout":"flow"},
+    {"id":"pdf-page","path":"samples/06_阅读的艺术.pdf","format":"PDF","state":"open","layout":"fixed"},
+    {"id":"pdf-outline","path":"tests/data/outline.pdf","format":"PDF","state":"open","layout":"fixed","minUnits":1,"maxUnits":1,"minOutline":2},
+    {"id":"docx-chapters","path":"samples/07_纸上花园.docx","format":"DOCX","state":"open","layout":"flow"},
+    {"id":"zip-comic","path":"samples/08_纸上花园·夜与花.cbz","format":"CBZ","state":"open","layout":"fixed","minUnits":2},
+    {"id":"html-study","path":"examples/Estuary-Study.html","format":"HTML","state":"open","layout":"flow"},
+    {"id":"rar-comic","path":"examples/Estuary.cbr","format":"CBR","state":"open","layout":"fixed"},
+    {"id":"djvu-notes","path":"tests/data/field-notes.djvu","format":"DJVU","state":"open","layout":"fixed"},
+    {"id":"pdf-locked","path":"tests/data/locked.pdf","format":"PDF","state":"locked"}
+  ]
+}

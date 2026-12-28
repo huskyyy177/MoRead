@@ -59,6 +59,7 @@ New-Item -Path $staging -ItemType Directory | Out-Null
 try {
     New-Item -Path $stage -ItemType Directory | Out-Null
     Copy-Item -LiteralPath $exe -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $BuildDir "moread_sdk.exe") -Destination $stage
     Copy-Item -LiteralPath (Join-Path $BuildDir "English.lex") -Destination $stage
     $scan = Join-Path $stage "MoRead.exe"
     $extraModules = @()
@@ -84,6 +85,19 @@ try {
         $notices = Join-Path $stage "licenses"
         New-Item -ItemType Directory -Force -Path $notices | Out-Null
         Copy-Item -LiteralPath (Join-Path $sdk "licenses") -Destination (Join-Path $notices "PDFium") -Recurse
+        $validator = Join-Path $BuildDir "validation"
+        if (Test-Path -LiteralPath $validator -PathType Container) {
+            $destination = Join-Path $stage "validation"
+            New-Item -ItemType Directory -Path $destination | Out-Null
+            foreach ($part in @("jre", "verapdf.jar", "MoReadValidate.class")) {
+                Copy-Item -LiteralPath (Join-Path $validator $part) -Destination $destination -Recurse
+            }
+            foreach ($part in @("jre\bin\java.exe", "jre\bin\server\jvm.dll", "jre\lib\modules", "jre\legal")) {
+                if (-not (Test-Path -LiteralPath (Join-Path $destination $part))) { throw "Missing validation/$part" }
+            }
+        } elseif ($Zip) {
+            Write-Warning "PDF/A and PDF/UA validation unavailable. Run build-pdfa.ps1 to include it."
+        }
     }
     if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_OCR_ENABLED:INTERNAL=ON$' -Quiet) {
         $ocr = Join-Path $stage "ocr"
@@ -95,6 +109,27 @@ try {
         foreach ($part in @("LICENSE", "ThirdPartyNotices.txt", "Privacy.md")) {
             Copy-Item -LiteralPath (Join-Path $ort $part) -Destination $ocr
         }
+        # The optional models and providers are independent. Ship their notices,
+        # but never pick up cache files, partial downloads or local documents.
+        $components = [ordered]@{
+            int8 = @("rec.onnx", "en_rec.onnx")
+            structure = @("layout.onnx", "table.onnx", "unwarp.onnx", "orientation.onnx", "handwriting.onnx",
+                          "encoder.onnx", "decoder.onnx", "tokenizer.json", "LICENSE")
+            dml = @("onnxruntime.dll", "onnxruntime_providers_shared.dll", "DirectML.dll",
+                    "LICENSE", "ThirdPartyNotices.txt", "DirectML-LICENSE.txt", "DirectML-ThirdPartyNotices.txt")
+        }
+        foreach ($component in $components.Keys) {
+            $from = Join-Path $BuildDir "ocr\$component"
+            if (-not (Test-Path -LiteralPath $from -PathType Container)) {
+                if ($Zip) { Write-Warning "Optional OCR component not installed: $component" }
+                continue
+            }
+            $to = Join-Path $ocr $component
+            New-Item -ItemType Directory -Path $to | Out-Null
+            foreach ($part in $components[$component]) {
+                Copy-Item -LiteralPath (Join-Path $from $part) -Destination $to
+            }
+        }
     }
     if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_COMICS_ENABLED:INTERNAL=ON$' -Quiet) {
         Copy-Item -LiteralPath (Join-Path $BuildDir "moread_comics.dll") -Destination $stage
@@ -103,6 +138,67 @@ try {
         foreach ($file in @("License.txt", "copying.txt", "unRarLicense.txt")) {
             Copy-Item -LiteralPath (Join-Path $BuildDir "7zip-src\DOC\$file") -Destination $notices
         }
+    }
+    if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_WEBVIEW_ENABLED:INTERNAL=ON$' -Quiet) {
+        # The WebView2 loader is linked statically. Edge's Evergreen runtime
+        # is provided by the system, so its browser profile is never packaged.
+        $notices = Join-Path $stage "licenses\WebView2"
+        New-Item -ItemType Directory -Force -Path $notices | Out-Null
+        foreach ($name in @("LICENSE.txt", "NOTICE.txt")) {
+            Copy-Item -LiteralPath (Join-Path $BuildDir "webview\$name") -Destination $notices
+        }
+    }
+    if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_DOCUMENT_ENABLED:INTERNAL=ON$' -Quiet) {
+        $from = Join-Path $BuildDir "document\runtime"
+        $to = Join-Path $stage "document\runtime"
+        New-Item -ItemType Directory -Path $to -Force | Out-Null
+        # Offline inspection and trust worker. Only explicitly shipped modules
+        # are made visible inside each private AppContainer.
+        $parts = @("python.exe","python3.dll","python314.dll","python314._pth","python314.zip","LICENSE.txt",
+                   "modules.zip","worker.py","recipient_reader.py","trust.py","archive_policy.py","inspector.py","inspect_pdf.py",
+                   "inspect_flow.py","native_pdf.py","reading_copy.py","structure.py","print_review.py","pdf_inventory.py","libcrypto-3.dll","libssl-3.dll",
+                   "libffi-8.dll","vcruntime140.dll","vcruntime140_1.dll","sqlite3.dll")
+        foreach ($part in $parts) {
+            Copy-Item -LiteralPath (Join-Path $from $part) -Destination $to
+        }
+        Get-ChildItem -LiteralPath $from -File -Filter "*.pyd" |
+            Where-Object { $_.Name -ne "_remote_debugging.pyd" } | Copy-Item -Destination $to
+        $native = Join-Path $from "lib"
+        foreach ($file in Get-ChildItem -LiteralPath $native -File -Recurse) {
+            $rel = $file.FullName.Substring($native.Length + 1)
+            if ($rel -notmatch '^(?:_cffi_backend\.[\w.-]+\.pyd|(?:aiohttp|cffi|cryptography|frozenlist|lxml|multidict|propcache|psutil|pymupdf|PIL|yaml|yarl)\\.+\.(?:py|pyd|dll))$') { continue }
+            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link in worker runtime: $rel" }
+            $target = Join-Path $to ("lib\" + $rel)
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+            Copy-Item -LiteralPath $file.FullName -Destination $target
+        }
+        foreach ($part in @("_asyncio.pyd","_ctypes.pyd","_ssl.pyd","_socket.pyd","unicodedata.pyd",
+                           "lib\_cffi_backend.cp314-win_amd64.pyd","lib\cryptography\hazmat\bindings\_rust.pyd",
+                           "lib\pymupdf\_mupdf.pyd","lib\pymupdf\mupdfcpp64.dll","lib\pymupdf\__init__.py",
+                           "lib\PIL\ImageCms.py","lib\PIL\_imagingcms.cp314-win_amd64.pyd","lib\PIL\_imaging.cp314-win_amd64.pyd",
+                           "lib\cryptography\__init__.py","lib\aiohttp\__init__.py","lib\lxml\__init__.py")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $to $part) -PathType Leaf)) { throw "Missing document/runtime/$part" }
+        }
+        $notices = Join-Path $stage "licenses\Document"
+        New-Item -ItemType Directory -Path $notices -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $from "LICENSE.txt") -Destination (Join-Path $notices "CPython.txt")
+        $packages = Join-Path $BuildDir "document\packages"
+        foreach ($package in Get-ChildItem -LiteralPath $packages -Directory -Filter "*.dist-info") {
+            if ($package.Name -match '^(flatbuffers|networkx|numpy|onnxruntime|protobuf|pymupdf(?:_layout|4llm)|python_docx)-') { continue }
+            foreach ($notice in Get-ChildItem -LiteralPath $package.FullName -Recurse -File) {
+                if ($notice.FullName -notmatch '(?i)[\\/](licenses?[\\/]|(?:licen[cs]e|copying|notice|copyright)[^\\/]*)') { continue }
+                $target = Join-Path $notices $notice.FullName.Substring($packages.Length + 1)
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+                Copy-Item -LiteralPath $notice.FullName -Destination $target
+            }
+        }
+        foreach ($part in @("pyhanko-*","pyhanko_certvalidator-*","cryptography-*","asn1crypto-*",
+                           "pillow-*","pymupdf-*","cssselect2-*","tinycss2-*","msoffcrypto_tool-*","olefile-*")) {
+            if (-not (Get-ChildItem -LiteralPath $notices -Directory -Filter $part)) { throw "Missing notice: $part" }
+        }
+    }
+    if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_READER_ENABLED:INTERNAL=ON$' -Quiet) {
+        Copy-Item -LiteralPath (Join-Path $BuildDir "moread_reader_worker.exe") -Destination $stage
     }
     $formats = Join-Path $BuildDir "format-dlls.txt"
     if (Test-Path -LiteralPath $formats) {
@@ -157,7 +253,20 @@ try {
             if (-not (Test-Path -LiteralPath (Join-Path $runtime $name) -PathType Leaf)) { throw "Missing translation/$name" }
         }
     }
-    foreach ($name in @("README.md", "LICENSE", "samples", "docs", "examples")) {
+    if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_RESEARCH_ENABLED:INTERNAL=ON$' -Quiet) {
+        $research = Join-Path $stage "research"
+        New-Item -ItemType Directory -Path $research -Force | Out-Null
+        foreach ($file in @("sentencepiece.bpe.model","e5-small-int8.onnx")) {
+            Copy-Item -LiteralPath (Join-Path $BuildDir "research\$file") -Destination $research
+        }
+        if (Test-Path -LiteralPath (Join-Path $BuildDir "research\moread_answer.exe")) {
+            foreach ($file in @("moread_answer.exe","llama-LICENSE.txt","Qwen-LICENSE.txt","qwen2.5-0.5b-instruct-q4_k_m.gguf")) {
+                Copy-Item -LiteralPath (Join-Path $BuildDir "research\$file") -Destination $research
+            }
+            Get-ChildItem -LiteralPath $crt.FullName -File -Filter "*.dll" | Copy-Item -Destination $research -Force
+        }
+    }
+    foreach ($name in @("README.md", "LICENSE", "samples", "docs", "examples", "sdk")) {
         Copy-Item -LiteralPath (Join-Path $projectRoot $name) -Destination $stage -Recurse -Force
     }
     $required = @("MoRead.exe", "English.lex", "Qt6Core.dll", "Qt6Gui.dll", "Qt6Qml.dll", "Qt6Quick.dll", "Qt6QuickControls2.dll",
@@ -165,7 +274,25 @@ try {
         "sqldrivers\qsqlite.dll", "platforms\qwindows.dll", "imageformats\qpdf.dll", "imageformats\qjpeg.dll", "tls\qschannelbackend.dll",
         "qml\QtQuick\Controls\qmldir", "qml\QtQuick\Layouts\qmldir", "qml\QtQuick\Dialogs\qmldir",
         "qml\QtQuick\Effects\qmldir", "qml\QtQuick\Shapes\qmldir", "qml\QtCore\qmldir",
-        "qml\QtCore\qtqmlcoreplugin.dll", "docs\THIRD-PARTY.md", "examples\reading.moread.json")
+        "qml\QtCore\qtqmlcoreplugin.dll", "docs\THIRD-PARTY.md", "docs\inspection-guide.md",
+        "docs\compatibility.md", "docs\test-report.txt", "examples\reading.moread.json",
+        "moread_sdk.exe", "sdk\commands-2.schema.json", "sdk\example-input.json", "sdk\README.md",
+        "examples\field-notes.moread.json", "examples\Harbor-Record.pdf", "examples\Application-Review.html",
+        "examples\Estuary-Study.html", "examples\Tidal-Station.html", "examples\Spot-Colors.pdf",
+        "examples\Painted-Masks.pdf", "docs\screenshots\research-collection.png",
+        "docs\screenshots\mask-inspection.png", "docs\screenshots\magnified-contrast.png")
+    if (Select-String -LiteralPath (Join-Path $BuildDir "CMakeCache.txt") -Pattern '^MOREAD_READER_ENABLED:INTERNAL=ON$' -Quiet) {
+        $required += @("moread_reader_worker.exe","platforms\qoffscreen.dll")
+    }
+    $required += @("examples\Inspection-Practice.pdf","examples\Inspection-Revision.pdf")
+    if (Test-Path -LiteralPath (Join-Path $stage 'research') -PathType Container) {
+        $required += @("research\e5-small-int8.onnx", "research\sentencepiece.bpe.model", "docs\licenses\E5-MIT.txt")
+        if (Test-Path -LiteralPath (Join-Path $stage 'research\moread_answer.exe') -PathType Leaf) {
+            $required += @("research\qwen2.5-0.5b-instruct-q4_k_m.gguf", "research\llama-LICENSE.txt", "research\Qwen-LICENSE.txt")
+        } elseif ($Zip) {
+            Write-Warning "Local question answering unavailable. Run scripts/build-qa.py to include it."
+        }
+    }
     foreach ($file in $required) {
         if (-not (Test-Path -LiteralPath (Join-Path $stage $file) -PathType Leaf)) { throw "Missing $file" }
     }
@@ -173,7 +300,7 @@ try {
         Write-Warning "WebP support is missing. Install Qt Image Formats or use -QtImageFormats."
     }
     if ($Zip) {
-        foreach ($flag in @('STUDIO','OCR','TRANSLATION','COMICS')) {
+        foreach ($flag in @('STUDIO','OCR','TRANSLATION','COMICS','DOCUMENT','WEBVIEW','READER','RESEARCH')) {
             if (-not (Select-String -LiteralPath (Join-Path $BuildDir 'CMakeCache.txt') -Pattern ("^MOREAD_" + $flag + "_ENABLED:INTERNAL=ON$") -Quiet)) {
                 Write-Warning "Packaging a reduced build. Missing component: $flag"
             }
@@ -185,7 +312,7 @@ try {
         $zipFile = [IO.Compression.ZipFile]::Open($sources, [IO.Compression.ZipArchiveMode]::Create)
         try {
             $entries = @(".clang-format", ".gitignore", ".gitattributes", "CMakeLists.txt", "CMakePresets.json", "LICENSE", "README.md")
-            foreach ($folder in @(".github", "assets", "docs", "examples", "qml", "samples", "scripts", "src", "tests", "tools")) {
+            foreach ($folder in @(".github", "assets", "docs", "examples", "qml", "samples", "scripts", "sdk", "src", "tests", "tools", "translations")) {
                 $entries += Get-ChildItem -LiteralPath (Join-Path $projectRoot $folder) -Recurse -File -Force |
                     Where-Object { $_.Extension -notin @(".pyc", ".pyo") -and $_.FullName -notmatch '[\\/]__pycache__[\\/]' } |
                     ForEach-Object { $_.FullName.Substring($projectRoot.Length + 1) }

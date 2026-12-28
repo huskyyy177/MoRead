@@ -8,6 +8,43 @@ private slots:
     void cleanup() { checkWindow(); }
     void cleanupTestCase() { stopWindow(); }
 
+    void startLanguageAndKeyboard()
+    {
+        window->resize(830, 560);
+        const QString pref = QStringLiteral("uiLanguage");
+        QCOMPARE(library->preferences().value(pref).toString(), QStringLiteral("zh"));
+        const auto first = library->data(library->index(0), LibraryModel::TitleRole);
+        click(QStringLiteral("startSettings"));
+        auto *language = visual(QStringLiteral("setting_uiLanguage"));
+        QVERIFY(language);
+        QTRY_VERIFY(language->hasActiveFocus());
+        key(Qt::Key_Down);
+        QTRY_COMPARE(library->preferences().value(pref).toString(), QStringLiteral("en"));
+        QTRY_COMPARE(item(QStringLiteral("shelfHeading"))->property("text").toString(), QStringLiteral("My library"));
+        QCOMPARE(window->title(), QStringLiteral("MoRead · Local e-book reader"));
+        QCOMPARE(language->property("currentText").toString(), QStringLiteral("English"));
+        QCOMPARE(reader->shortcutList().first().toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Next page"));
+        QCOMPARE(library->data(library->index(0), LibraryModel::TitleRole),first);
+        QVERIFY(!library->setPreference(pref, QStringLiteral("fr")));
+        QCOMPARE(QSettings().value(QStringLiteral("preferences/uiLanguage")).toString(), QStringLiteral("en"));
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!visual(QStringLiteral("setting_uiLanguage")));
+        open(library->findBookId(QStringLiteral("阅读的艺术")));
+        reader->goToPage(2);
+        QVERIFY(reader->locationText().startsWith(QStringLiteral("Page")));
+        const auto id = reader->bookId();
+        key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(visual(QStringLiteral("setting_uiLanguage")));
+        QCOMPARE(language->property("currentIndex").toInt(), 1);
+        key(Qt::Key_Up);
+        QTRY_COMPARE(library->preferences().value(pref).toString(), QStringLiteral("zh"));
+        QCOMPARE(reader->bookId(), id);
+        QCOMPARE(reader->currentPage(), 2);
+        QVERIFY(reader->locationText().contains(QStringLiteral("页")));
+        key(Qt::Key_Escape);
+        window->resize(1380,880);
+    }
+
     void openEveryFormat()
     {
         QStringList ids;

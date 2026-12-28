@@ -16,6 +16,7 @@ public:
 
     // Save raw image data (or generated fallback) as a JPEG cover; returns true on success.
     static bool writeCoverFile(const QByteArray &rawImage, const QString &outPath, int maxDimension = 1100);
+    static bool importCover(const QString &source, const QString &outPath, int maxDimension = 1100);
     static QByteArray encodeJpeg(const QImage &image, int quality = 92);
     static QList<QSize> coverPalette();
 };

@@ -126,9 +126,9 @@ Item {
             spacing: panel.height < 500 ? 7 : 12
             RowLayout {
                 Layout.fillWidth: true
-                LabelText { text: "网络书库"; font.pixelSize: 19; font.weight: Font.DemiBold }
+                LabelText { text: qsTranslate("MoRead", "网络书库"); font.pixelSize: 19; font.weight: Font.DemiBold }
                 Repeater {
-                    model: ["OPDS 书目", "WebDAV 文件", "阅读记录"]
+                    model: [qsTranslate("MoRead", "OPDS 书目"), qsTranslate("MoRead", "WebDAV 文件"), qsTranslate("MoRead", "阅读记录")]
                     delegate: PillButton {
                         required property int index
                         required property string modelData
@@ -140,7 +140,7 @@ Item {
                         onClicked: root.change(index)
                     }
                 }
-                IconButton { tooltip: "关闭并清除登录信息"; icon: "x"; onClicked: panel.close() }
+                IconButton { tooltip: qsTranslate("MoRead", "关闭并清除登录信息"); icon: "x"; onClicked: panel.close() }
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -148,7 +148,7 @@ Item {
                 Input {
                     id: address
                     objectName: "catalogAddress"
-                    placeholderText: root.section === 0 ? "OPDS 目录地址" : "WebDAV 文件夹地址（HTTPS）"
+                    placeholderText: root.section === 0 ? qsTranslate("MoRead", "OPDS 目录地址") : qsTranslate("MoRead", "WebDAV 文件夹地址（HTTPS）")
                     onTextEdited: {
                         root.clearSession()
                         if (secret.text.length) secret.clear()
@@ -159,7 +159,7 @@ Item {
                     id: history
                     Layout.preferredWidth: 110
                     model: root.client.sources
-                    displayText: "常用地址"
+                    displayText: qsTranslate("MoRead", "常用地址")
                     enabled: count > 0
                     Accessible.name: displayText
                     onActivated: (index) => root.useAddress(model[index])
@@ -170,7 +170,7 @@ Item {
                     readonly property bool saved: root.client.sources.indexOf(address.text.trim()) >= 0
                     active: saved
                     icon: "star"
-                    tooltip: saved ? "取消收藏" : "只收藏地址"
+                    tooltip: saved ? qsTranslate("MoRead", "取消收藏") : qsTranslate("MoRead", "只收藏地址")
                     enabled: address.text.trim().length > 0
                     onClicked: root.client.remember(address.text, !saved)
                 }
@@ -179,7 +179,7 @@ Item {
                 Layout.fillWidth: true
                 Input {
                     id: user
-                    placeholderText: "账号（可选）"
+                    placeholderText: qsTranslate("MoRead", "账号（可选）")
                     enabled: !root.working
                     onTextEdited: root.clearSession()
                     onAccepted: secret.forceActiveFocus()
@@ -187,7 +187,7 @@ Item {
                 Input {
                     id: secret
                     objectName: "catalogPassword"
-                    placeholderText: "密码或应用专用密码 · 关闭即清除"
+                    placeholderText: qsTranslate("MoRead", "密码或应用专用密码 · 关闭即清除")
                     echoMode: TextInput.Password
                     inputMethodHints: Qt.ImhHiddenText | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
                     enabled: !root.working
@@ -196,7 +196,7 @@ Item {
                 }
                 PillButton {
                     objectName: "catalogConnect"
-                    text: root.working ? "取消" : (root.section === 2 ? "读取预览" : "连接")
+                    text: root.working ? qsTranslate("MoRead", "取消") : (root.section === 2 ? qsTranslate("MoRead", "读取预览") : qsTranslate("MoRead", "连接"))
                     compact: true
                     enabled: root.client.busy || (!library.busy && address.text.trim().length > 0 && (root.section !== 2 || !!root.bookId))
                     onClicked: root.working ? root.client.cancel() : root.connectSource()
@@ -209,21 +209,21 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     enabled: !root.working
-                    IconButton { icon: "chevron_left"; tooltip: "返回上级"; enabled: root.client.canBack; onClicked: root.client.goBack() }
+                    IconButton { icon: "chevron_left"; tooltip: qsTranslate("MoRead", "返回上级"); enabled: root.client.canBack; onClicked: root.client.goBack() }
                     Caption {
-                        text: root.client.location || "只在手动连接时访问服务器"
+                        text: root.client.location || qsTranslate("MoRead", "只在手动连接时访问服务器")
                         elide: Text.ElideMiddle
                     }
                     Input {
                         id: term
                         visible: root.client.items.some(e => e.action === "search")
                         Layout.maximumWidth: 190
-                        placeholderText: "检索词 · 回车搜索"
+                        placeholderText: qsTranslate("MoRead", "检索词 · 回车搜索")
                         onAccepted: root.client.visit(root.client.items.findIndex(e => e.action === "search"), text)
                     }
                     Mini {
                         visible: root.section === 1 && !!root.client.location
-                        text: "在此同步"
+                        text: qsTranslate("MoRead", "在此同步")
                         onClicked: { address.text = root.client.location; root.change(2) }
                     }
                 }
@@ -253,7 +253,7 @@ Item {
                                 Caption { text: [modelData.origin, modelData.format.toUpperCase(), modelData.detail].filter(Boolean).join("  ·  ") }
                             }
                             Mini {
-                                text: modelData.action === "download" ? "下载并导入" : modelData.action === "search" ? "检索" : "打开"
+                                text: modelData.action === "download" ? qsTranslate("MoRead", "下载并导入") : modelData.action === "search" ? qsTranslate("MoRead", "检索") : qsTranslate("MoRead", "打开")
                                 Accessible.name: text + " " + modelData.title + " · " + modelData.origin
                                 onClicked: root.client.visit(index, term.text)
                             }
@@ -265,8 +265,8 @@ Item {
                         anchors.centerIn: parent
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
-                        text: root.section === 0 ? "支持 OPDS 1 / 2 书目。点击“下载并导入”会把所选图书复制到本地书库。"
-                                                  : "连接 WebDAV 后可下载单本图书。选择“在此同步”可管理本书的阅读记录。"
+                        text: root.section === 0 ? qsTranslate("MoRead", "支持 OPDS 1 / 2 书目。点击“下载并导入”会把所选图书复制到本地书库。")
+                                                  : qsTranslate("MoRead", "连接 WebDAV 后可下载单本图书。选择“在此同步”可管理本书的阅读记录。")
                     }
                 }
             }
@@ -281,7 +281,7 @@ Item {
                     Input {
                         id: filter
                         Layout.maximumWidth: 164
-                        placeholderText: "筛选本地图书"
+                        placeholderText: qsTranslate("MoRead", "筛选本地图书")
                         onTextEdited: { root.bookId = ""; root.clearSession(); delay.restart() }
                         onAccepted: { delay.stop(); root.chooseBooks() }
                     }
@@ -291,19 +291,19 @@ Item {
                         Layout.fillWidth: true
                         model: root.available
                         textRole: "title"
-                        Accessible.name: "本地图书"
-                        displayText: count ? currentText : "没有匹配的图书"
+                        Accessible.name: qsTranslate("MoRead", "本地图书")
+                        displayText: count ? currentText : qsTranslate("MoRead", "没有匹配的图书")
                         onActivated: (n) => { root.clearSession(); root.bookId = model[n].id }
                     }
                     Mini {
                         objectName: "catalogUploadBook"
-                        text: "上传图书…"
+                        text: qsTranslate("MoRead", "上传图书…")
                         enabled: root.bookId.length > 0 && address.text.trim().length > 0
                         onClicked: { confirm.wholeBook = true; confirm.open() }
                     }
                 }
                 Caption {
-                    text: root.inspected ? root.review.target : "读取预览会先关闭所选书的阅读标签。只传阅读记录时不会上传图书文件。"
+                    text: root.inspected ? root.review.target : qsTranslate("MoRead", "读取预览会先关闭所选书的阅读标签。只传阅读记录时不会上传图书文件。")
                     elide: Text.ElideMiddle
                 }
                 Rectangle {
@@ -316,38 +316,38 @@ Item {
                         anchors.fill: parent
                         anchors.margins: 9
                         spacing: 1
-                        Caption { text: "本机     " + (root.inspected ? root.review.local : "待读取") }
-                        Caption { text: "远端     " + (root.inspected ? root.review.remote : "待读取") }
+                        Caption { text: qsTranslate("MoRead", "本机     ") + (root.inspected ? root.review.local : qsTranslate("MoRead", "待读取")) }
+                        Caption { text: qsTranslate("MoRead", "远端     ") + (root.inspected ? root.review.remote : qsTranslate("MoRead", "待读取")) }
                         LabelText {
                             color: Theme.accent
-                            text: "合并     " + (!root.inspected ? "将保留双方的书签、笔记和手绘"
+                            text: qsTranslate("MoRead", "合并     ") + (!root.inspected ? qsTranslate("MoRead", "将保留双方的书签、笔记和手绘")
                                     : strategy.currentIndex === 1 ? root.review.withLocalPosition
                                     : strategy.currentIndex === 2 ? root.review.withRemotePosition : root.review.merged)
                         }
                     }
                 }
-                Caption { text: "同一条笔记的不同修改将保留两份。删除操作不会传播到另一端。引用字段只补空缺。" }
+                Caption { text: qsTranslate("MoRead", "同一条笔记的不同修改将保留两份。删除操作不会传播到另一端。引用字段只补空缺。") }
                 RowLayout {
                     Layout.fillWidth: true
-                    Caption { text: "进度采用"; Layout.fillWidth: false }
+                    Caption { text: qsTranslate("MoRead", "进度采用"); Layout.fillWidth: false }
                     Dropdown {
                         id: strategy
                         Layout.preferredWidth: 144
-                        model: ["最近阅读", "本机位置", "远端位置"]
+                        model: [qsTranslate("MoRead", "最近阅读"), qsTranslate("MoRead", "本机位置"), qsTranslate("MoRead", "远端位置")]
                         enabled: root.inspected && !!root.review.exists
-                        Accessible.name: "阅读位置冲突策略"
+                        Accessible.name: qsTranslate("MoRead", "阅读位置冲突策略")
                     }
                     Item { Layout.fillWidth: true }
                     Mini {
                         objectName: "catalogPull"
                         enabled: root.inspected && !!root.review.exists
-                        text: "仅合并到本机"
+                        text: qsTranslate("MoRead", "仅合并到本机")
                         onClicked: root.client.merge(false, ["latest","local","remote"][strategy.currentIndex])
                     }
                     PillButton {
                         objectName: "catalogMerge"
                         compact: true
-                        text: "同步到两端…"
+                        text: qsTranslate("MoRead", "同步到两端…")
                         enabled: root.inspected && !!root.review.writable
                         onClicked: { confirm.wholeBook = false; confirm.open() }
                     }
@@ -355,7 +355,7 @@ Item {
             }
             Caption {
                 color: Theme.inkSoft
-                text: root.client.status || "仅支持手动连接。账号与密码不会保存。"
+                text: root.client.status || qsTranslate("MoRead", "仅支持手动连接。账号与密码不会保存。")
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
             }
@@ -367,14 +367,14 @@ Item {
         width: Math.min(492, panel.width)
         contentItem: ColumnLayout {
             spacing: 14
-            LabelText { text: confirm.wholeBook ? "上传图书文件" : "合并到本机并更新远端"; font.pixelSize: 18; font.weight: Font.DemiBold }
+            LabelText { text: confirm.wholeBook ? qsTranslate("MoRead", "上传图书文件") : qsTranslate("MoRead", "合并到本机并更新远端"); font.pixelSize: 18; font.weight: Font.DemiBold }
             LabelText {
                 wrapMode: Text.Wrap
                 maximumLineCount: 5
-                text: confirm.wholeBook ? "将发送《" + book.currentText + "》的"
-                    + (library.getBook(root.bookId).linkMode ? "引用原文件" : "书库副本")
-                    + "，包括文件内已有的批注和表单内容。遇到同名文件会停止。"
-                    : "将向此服务器发送书名、作者、阅读位置、书签、标注、边注和引用信息，并把合并结果保存到本机。"
+                text: confirm.wholeBook ? qsTranslate("MoRead", "将发送《") + book.currentText + qsTranslate("MoRead", "》的")
+                    + (library.getBook(root.bookId).linkMode ? qsTranslate("MoRead", "引用原文件") : qsTranslate("MoRead", "书库副本"))
+                    + qsTranslate("MoRead", "，包括文件内已有的批注和表单内容。遇到同名文件会停止。")
+                    : qsTranslate("MoRead", "将向此服务器发送书名、作者、阅读位置、书签、标注、边注和引用信息，并把合并结果保存到本机。")
             }
             Caption {
                 wrapMode: Text.WrapAnywhere
@@ -383,9 +383,9 @@ Item {
             }
             RowLayout {
                 Item { Layout.fillWidth: true }
-                Mini { text: "取消"; onClicked: confirm.close() }
+                Mini { text: qsTranslate("MoRead", "取消"); onClicked: confirm.close() }
                 PillButton {
-                    text: confirm.wholeBook ? "确认上传图书" : "确认同步记录"
+                    text: confirm.wholeBook ? qsTranslate("MoRead", "确认上传图书") : qsTranslate("MoRead", "确认同步记录")
                     compact: true
                     onClicked: {
                         confirm.close()

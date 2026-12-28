@@ -13,8 +13,8 @@ Item {
     property string message: ""
     property string definition: ""
     readonly property var dictionaryReader: reader.createSession(root)
-    readonly property string provider: ({"auto": "Google，失败后转 MyMemory", "google": "Google 翻译",
-                                         "memory": "MyMemory", "libre": "自建 LibreTranslate"})[library.preferences.translationService]
+    readonly property string provider: ({"auto": qsTranslate("MoRead", "Google，失败后转 MyMemory"), "google": qsTranslate("MoRead", "Google 翻译"),
+                                         "memory": "MyMemory", "libre": qsTranslate("MoRead", "自建 LibreTranslate")})[library.preferences.translationService]
     Connections {
         target: root.dictionaryReader
         function onLookupChanged() {
@@ -43,7 +43,7 @@ Item {
         delay.stop()
         dictionaryReader.closeLookup()
         definition = search.text.trim().length ? library.localDefinition(search.text) ||
-                     (library.lexiconInfo().heads ? "未命中，可尝试选取单个词语或使用联网翻译。" : "缺少 English.lex，请恢复安装包内的词库。") : ""
+                     (library.lexiconInfo().heads ? qsTranslate("MoRead", "未命中，可尝试选取单个词语或使用联网翻译。") : qsTranslate("MoRead", "缺少 English.lex，请恢复安装包内的词库。")) : ""
     }
     function switchSection(n) {
         dictionaryReader.closeLookup()
@@ -85,7 +85,7 @@ Item {
         function onFileCreated(label, path) { if (panel.visible) root.message = label + " · " + path }
         function onErrorOccurred(message) { if (panel.visible) root.message = message }
         function onDictionaryLoaded(name, count, error) {
-            root.message = error || "已导入 " + name + " · " + count + " 词"
+            root.message = error || qsTranslate("MoRead", "已导入 ") + name + " · " + count + qsTranslate("MoRead", " 词")
         }
     }
 
@@ -143,9 +143,9 @@ Item {
                 Layout.fillWidth: true
                 spacing: 10
                 Icon { name: "book_marked"; size: 22; color: Theme.accent }
-                LabelText { text: "笔记与文献"; font.pixelSize: 19; font.weight: Font.DemiBold }
+                LabelText { text: qsTranslate("MoRead", "笔记与文献"); font.pixelSize: 19; font.weight: Font.DemiBold }
                 Repeater {
-                    model: ["全库笔记", "参考文献", "词典与翻译"]
+                    model: [qsTranslate("MoRead", "全库笔记"), qsTranslate("MoRead", "参考文献"), qsTranslate("MoRead", "词典与翻译")]
                     delegate: PillButton {
                         required property int index
                         required property string modelData
@@ -156,35 +156,35 @@ Item {
                         onClicked: root.switchSection(index)
                     }
                 }
-                IconButton { icon: "x"; buttonSize: 32; tooltip: "关闭"; onClicked: panel.close() }
+                IconButton { icon: "x"; buttonSize: 32; tooltip: qsTranslate("MoRead", "关闭"); onClicked: panel.close() }
             }
             RowLayout {
                 Layout.fillWidth: true
                 Input {
                     id: search
                     objectName: "studySearch"
-                    placeholderText: ["搜索书名、作者、摘录或笔记", "搜索书名、作者、DOI 或期刊", "输入中文或英文，回车查词"][root.section]
+                    placeholderText: [qsTranslate("MoRead", "搜索书名、作者、摘录或笔记"), qsTranslate("MoRead", "搜索书名、作者、DOI 或期刊"), qsTranslate("MoRead", "输入中文或英文，回车查词")][root.section]
                     onTextEdited: { root.dictionaryReader.closeLookup(); root.limit = 100; delay.restart() }
                     onAccepted: root.refresh()
                 }
                 ComboBox {
                     id: kind
                     visible: root.section === 0
-                    model: ["全部类型", "高亮", "下划线", "含笔记", "手绘", "边注"]
+                    model: [qsTranslate("MoRead", "全部类型"), qsTranslate("MoRead", "高亮"), qsTranslate("MoRead", "下划线"), qsTranslate("MoRead", "含笔记"), qsTranslate("MoRead", "手绘"), qsTranslate("MoRead", "边注")]
                     Layout.preferredWidth: 128
-                    Accessible.name: "标注类型"
+                    Accessible.name: qsTranslate("MoRead", "标注类型")
                     onActivated: { root.limit = 100; root.refresh() }
                 }
                 Mini {
                     visible: root.section === 1
-                    text: "选择筛选结果"
+                    text: qsTranslate("MoRead", "选择筛选结果")
                     enabled: root.entries.length > 0
                     onClicked: root.selected = root.entries.map(v => v.id)
                 }
-                Mini { visible: root.section === 2; text: "离线查词"; onClicked: root.define() }
+                Mini { visible: root.section === 2; text: qsTranslate("MoRead", "离线查词"); onClicked: root.define() }
                 Mini {
                     visible: root.section === 2 && root.dictionaryReader.localTranslationAvailable()
-                    text: "本机翻译"
+                    text: qsTranslate("MoRead", "本机翻译")
                     enabled: !!search.text.trim() && !root.dictionaryReader.lookupLoading
                     onClicked: { delay.stop(); root.dictionaryReader.translateLocal(search.text) }
                 }
@@ -193,7 +193,7 @@ Item {
                     objectName: "shelfTranslate"
                     compact: true
                     enabled: !!search.text.trim()
-                    text: root.dictionaryReader.lookupLoading ? "取消" : "单次翻译"
+                    text: root.dictionaryReader.lookupLoading ? qsTranslate("MoRead", "取消") : qsTranslate("MoRead", "单次翻译")
                     onClicked: root.translate()
                 }
             }
@@ -207,7 +207,7 @@ Item {
                     spacing: 8
                     ScrollBar.vertical: ScrollBar {}
                     model: root.section === 0 ? root.entries.slice(0, root.limit) : []
-                    Empty { text: "暂无匹配的笔记" }
+                    Empty { text: qsTranslate("MoRead", "暂无匹配的笔记") }
                     delegate: Card {
                         required property int index
                         required property var modelData
@@ -243,7 +243,7 @@ Item {
                                 }
                             }
                             LabelText {
-                                text: note.modelData.text || (note.modelData.strokes && note.modelData.strokes.length ? "手写边注" : note.modelData.label || "")
+                                text: note.modelData.text || (note.modelData.strokes && note.modelData.strokes.length ? qsTranslate("MoRead", "手写边注") : note.modelData.label || "")
                                 color: Theme.inkSoft
                                 maximumLineCount: 3
                                 elide: Text.ElideRight
@@ -260,7 +260,7 @@ Item {
                     footer: Mini {
                         visible: root.entries.length > root.limit
                         height: visible ? 34 : 0
-                        text: "继续加载"
+                        text: qsTranslate("MoRead", "继续加载")
                         onClicked: { root.limit += 100; root.refresh() }
                     }
                 }
@@ -269,7 +269,7 @@ Item {
                     spacing: 7
                     model: root.section === 1 ? root.entries : []
                     ScrollBar.vertical: ScrollBar {}
-                    Empty { text: "没有匹配的文献" }
+                    Empty { text: qsTranslate("MoRead", "没有匹配的文献") }
                     delegate: Card {
                         required property var modelData
                         required property int index
@@ -294,13 +294,13 @@ Item {
                                 }
                                 Caption {
                                     text: [book.modelData.author, book.modelData.year, book.modelData.journal || book.modelData.publisher,
-                                           book.modelData.doi || book.modelData.isbn].filter(s => s).join("  ·  ") || "尚未补充出版信息"
+                                           book.modelData.doi || book.modelData.isbn].filter(s => s).join("  ·  ") || qsTranslate("MoRead", "尚未补充出版信息")
                                     maximumLineCount: 1
                                     elide: Text.ElideRight
                                 }
                             }
                             Mini {
-                                text: "补录"
+                                text: qsTranslate("MoRead", "查询与补录")
                                 objectName: "citeEdit" + book.index
                                 onClicked: editor.begin(book.modelData)
                             }
@@ -309,7 +309,7 @@ Item {
                 }
                 ColumnLayout {
                     spacing: 10
-                    Caption { text: "输入时仅查本地。点击单次翻译会将输入内容发送至 " + root.provider + "。" }
+                    Caption { text: qsTranslate("MoRead", "输入时仅查本地。点击单次翻译会将输入内容发送至 ") + root.provider + "。" }
                     ScrollView {
                         visible: root.definition.length > 0
                         Layout.fillWidth: true
@@ -330,7 +330,7 @@ Item {
                         }
                     }
                     Caption {
-                        text: "UTF-8 双列 TSV、TXT、CSV · JSON 键值对 · StarDict 选择 .ifo，支持 .dict.dz 和同义词"
+                        text: qsTranslate("MoRead", "UTF-8 双列 TSV、TXT、CSV · JSON 键值对 · StarDict 选择 .ifo，支持 .dict.dz 和同义词")
                     }
                     ListView {
                         Layout.fillWidth: true
@@ -351,11 +351,11 @@ Item {
                                     maximumLineCount: 1
                                     elide: Text.ElideMiddle
                                 }
-                                Caption { Layout.fillWidth: false; text: (dict.modelData.builtin ? "内置  ·  " : "") + dict.modelData.count + " 词" }
+                                Caption { Layout.fillWidth: false; text: (dict.modelData.builtin ? qsTranslate("MoRead", "内置  ·  ") : "") + dict.modelData.count + qsTranslate("MoRead", " 词") }
                                 IconButton {
                                     visible: !dict.modelData.builtin
                                     enabled: !library.busy
-                                    tooltip: "移除词典"
+                                    tooltip: qsTranslate("MoRead", "移除词典")
                                     icon: "trash"
                                     onClicked: { confirm.key = dict.modelData.name; confirm.path = ""; confirm.open() }
                                 }
@@ -375,15 +375,15 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 visible: root.section === 0
-                Caption { text: root.entries.length > root.limit ? "超过 " + root.limit + " 条 · 导出全部匹配项" : root.entries.length + " 条笔记" }
+                Caption { text: root.entries.length > root.limit ? qsTranslate("MoRead", "超过 ") + root.limit + qsTranslate("MoRead", " 条 · 导出全部匹配项") : root.entries.length + qsTranslate("MoRead", " 条笔记") }
                 Mini { text: "Markdown"; enabled: root.entries.length > 0; onClicked: library.exportResearch(search.text, root.filter, "md") }
                 Mini { text: "JSON"; enabled: root.entries.length > 0; onClicked: library.exportResearch(search.text, root.filter, "json") }
             }
             RowLayout {
                 Layout.fillWidth: true
                 visible: root.section === 1
-                Caption { text: "已选择 " + root.selected.length + " 项" }
-                Mini { text: "清空"; enabled: root.selected.length > 0; onClicked: root.selected = [] }
+                Caption { text: qsTranslate("MoRead", "已选择 ") + root.selected.length + qsTranslate("MoRead", " 项") }
+                Mini { text: qsTranslate("MoRead", "清空"); enabled: root.selected.length > 0; onClicked: root.selected = [] }
                 Repeater {
                     model: ["BibTeX", "RIS", "CSL JSON"]
                     delegate: Mini {
@@ -397,12 +397,12 @@ Item {
             }
             RowLayout {
                 visible: root.section === 2
-                Caption { text: library.busy ? library.importStatus : root.entries.length + " 本离线词典" }
+                Caption { text: library.busy ? library.importStatus : root.entries.length + qsTranslate("MoRead", " 本离线词典") }
                 PillButton {
                     compact: true
                     enabled: !library.busy
                     icon: "plus"
-                    text: "导入词典"
+                    text: qsTranslate("MoRead", "导入词典")
                     onClicked: chooser.open()
                 }
             }
@@ -411,14 +411,31 @@ Item {
 
     Sheet {
         id: editor
-        width: Math.min(510, Overlay.overlay.width - 40)
+        objectName: "citationEditor"
+        width: Math.min(660, Overlay.overlay.width - 40)
+        height: Math.min(750, Overlay.overlay.height - 30)
         property var book: ({})
-        property var fields: ["year", "doi", "journal", "volume", "issue", "pages", "url"]
+        readonly property var lookup: library.citations
+        readonly property var fields: ["doi", "title", "author", "publisher", "year", "journal", "volume", "issue", "pages", "url"]
+        property string localDoi: ""
         function begin(data) {
             book = data
-            for (let i = 0; i < fields.length; ++i) values.itemAt(i).content = data[fields[i]] || ""
+            lookup.cancel()
+            localDoi = data.doi ? "" : library.suggestDoi(data.id)
+            for (let i = 0; i < fields.length; ++i) values.itemAt(i).content = data[fields[i]] || (i ? "" : localDoi)
             warning.text = ""
+            editScroll.contentY = 0
             open()
+            if (library.preferences.autoDoi && values.itemAt(0).content)
+                lookup.query(values.itemAt(0).content, false)
+        }
+        function apply() {
+            const meta = lookup.results[candidates.currentIndex]
+            if (!meta) return
+            for (let i = 0; i < fields.length; ++i)
+                if (meta[fields[i]]) values.itemAt(i).content = meta[fields[i]]
+            lookup.cancel()
+            warning.text = qsTranslate("MoRead", "已填入查询结果，请核对后保存。书架资料不受影响。")
         }
         function save() {
             const data = {}
@@ -426,34 +443,93 @@ Item {
             if (library.saveCitation(book.id, data)) close()
             else warning.text = root.message
         }
+        onClosed: lookup.cancel()
         contentItem: ColumnLayout {
             spacing: 10
-            LabelText { text: editor.book.title || ""; font.pixelSize: 17; maximumLineCount: 2; elide: Text.ElideRight }
-            Caption { text: values.count > 2 && values.itemAt(2) && values.itemAt(2).content.trim() ? "期刊文章" : "图书" }
-            Repeater {
-                id: values
-                model: ["出版年份", "DOI", "期刊名", "卷", "期", "页码范围", "网址"]
-                delegate: RowLayout {
-                    required property string modelData
-                    property alias content: value.text
+            LabelText { text: qsTranslate("MoRead", "参考文献"); font.pixelSize: 19; font.weight: Font.DemiBold }
+            Caption { text: library.preferences.autoDoi && (editor.localDoi || editor.book.doi)
+                           ? qsTranslate("MoRead", "已启用 Crossref 自动 DOI 查询。请核对候选文献后再填入和保存。")
+                           : editor.localDoi ? qsTranslate("MoRead", "已从本机文献提取 DOI，请核对。点击查询只会向 Crossref 发送对应的 DOI 或题名。")
+                                            : qsTranslate("MoRead", "点击查询只会向 Crossref 发送对应的 DOI 或题名。修改仅用于文献引用。") }
+            RowLayout {
+                Mini { objectName: "fetchDoi"; text: qsTranslate("MoRead", "按 DOI 查询"); enabled: !editor.lookup.busy
+                       onClicked: { warning.text = ""; editor.lookup.query(values.itemAt(0).content, false) } }
+                Mini { objectName: "fetchTitle"; text: qsTranslate("MoRead", "按题名查询"); enabled: !editor.lookup.busy
+                       onClicked: { warning.text = ""; editor.lookup.query(values.itemAt(1).content, true) } }
+                Mini { visible: editor.lookup.busy; text: qsTranslate("MoRead", "停止"); onClicked: editor.lookup.cancel() }
+                Item { Layout.fillWidth: true }
+            }
+            Caption { text: editor.lookup.message; visible: !!text; color: Theme.accent }
+            RowLayout {
+                visible: editor.lookup.results.length > 0
+                Layout.fillWidth: true
+                ComboBox {
+                    id: candidates
                     Layout.fillWidth: true
-                    LabelText { Layout.fillWidth: false; Layout.preferredWidth: 72; text: modelData }
-                    Input { id: value; placeholderText: parent.modelData; maximumLength: 1024 }
+                    Layout.minimumWidth: 100
+                    Accessible.name: qsTranslate("MoRead", "匹配的文献")
+                    model: editor.lookup.results.map(entry => [entry.year, entry.title, entry.author].filter(Boolean).join(" · "))
+                    onModelChanged: currentIndex = count ? 0 : -1
+                }
+                Mini { text: qsTranslate("MoRead", "填入表单"); onClicked: editor.apply() }
+            }
+            Caption {
+                visible: candidates.currentIndex >= 0 && editor.lookup.results.length > 0
+                text: {
+                    const record = editor.lookup.results[candidates.currentIndex]
+                    return record ? [record.title, record.author, record.journal, record.doi].filter(Boolean).join(" · ") : ""
+                }
+                maximumLineCount: 3; elide: Text.ElideRight; color: Theme.ink
+            }
+            Flickable {
+                id: editScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: width
+                clip: true
+                contentHeight: fieldsColumn.implicitHeight + 8
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                ColumnLayout {
+                    id: fieldsColumn
+                    width: editScroll.width - 14
+                    spacing: 8
+                    Repeater {
+                        id: values
+                        model: ["DOI", qsTranslate("MoRead", "题名"), qsTranslate("MoRead", "作者"), qsTranslate("MoRead", "出版社"), qsTranslate("MoRead", "出版年份"), qsTranslate("MoRead", "期刊名"), qsTranslate("MoRead", "卷"), qsTranslate("MoRead", "期"), qsTranslate("MoRead", "页码范围"), qsTranslate("MoRead", "网址")]
+                        delegate: RowLayout {
+                            required property int index
+                            required property string modelData
+                            property alias content: value.text
+                            Layout.fillWidth: true
+                            LabelText { Layout.fillWidth: false; Layout.preferredWidth: 102; text: modelData }
+                            Input {
+                                id: value
+                                objectName: "citation_" + editor.fields[parent.index]
+                                placeholderText: parent.modelData
+                                maximumLength: 1024
+                                onActiveFocusChanged: if (activeFocus) {
+                                    const top = parent.y
+                                    editScroll.contentY = Math.max(0, Math.min(top, Math.max(editScroll.contentY, top + height - editScroll.height)))
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Caption { id: warning; visible: text !== ""; color: Theme.accent }
             RowLayout {
                 Item { Layout.fillWidth: true }
-                Mini { text: "取消"; onClicked: editor.close() }
-                PillButton { compact: true; text: "保存"; onClicked: editor.save() }
+                Mini { text: qsTranslate("MoRead", "取消"); onClicked: editor.close() }
+                PillButton { compact: true; text: qsTranslate("MoRead", "保存"); objectName: "saveCitation"; onClicked: editor.save() }
             }
         }
     }
 
     Dialogs.FileDialog {
         id: chooser
-        title: "选择词典文件"
-        nameFilters: ["本地词典 (*.tsv *.txt *.csv *.json *.ifo)"]
+        title: qsTranslate("MoRead", "选择词典文件")
+        nameFilters: [qsTranslate("MoRead", "本地词典 (*.tsv *.txt *.csv *.json *.ifo)")]
         onAccepted: root.askImport(selectedFile)
     }
     Sheet {
@@ -464,15 +540,15 @@ Item {
         contentItem: ColumnLayout {
             spacing: 18
             LabelText {
-                text: confirm.path ? "导入成功后会替换词典「" + confirm.key + "」。继续吗？"
-                                   : "从书库移除词典「" + confirm.key + "」？源文件会保留。"
+                text: confirm.path ? qsTranslate("MoRead", "导入成功后会替换词典「") + confirm.key + qsTranslate("MoRead", "」。继续吗？")
+                                   : qsTranslate("MoRead", "从书库移除词典「") + confirm.key + qsTranslate("MoRead", "」？源文件会保留。")
             }
             RowLayout {
                 Item { Layout.fillWidth: true }
-                Mini { text: "取消"; onClicked: confirm.close() }
+                Mini { text: qsTranslate("MoRead", "取消"); onClicked: confirm.close() }
                 PillButton {
                     compact: true
-                    text: confirm.path ? "替换" : "移除"
+                    text: confirm.path ? qsTranslate("MoRead", "替换") : qsTranslate("MoRead", "移除")
                     onClicked: {
                         if (confirm.path) library.loadDictionary(confirm.path)
                         else library.removeDictionary(confirm.key)

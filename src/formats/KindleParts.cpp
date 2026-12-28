@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "../core/BookLoader.h"
 #include "PublicationStyles.h"
 #include "../core/HtmlConverter.h"
@@ -64,7 +65,7 @@ BookData parseKindleParts(const QString &path)
 {
 #ifndef MOREAD_HAS_MOBI
     Q_UNUSED(path);
-    throw BookLoadError(QStringLiteral("此安装包缺少 libmobi，无法读取 HUFF/CDIC 与 KF8"));
+    throw BookLoadError(uiTr("此安装包缺少 libmobi，无法读取 HUFF/CDIC 与 KF8"));
 #else
     std::unique_ptr<MOBIData, decltype(&mobi_free)> data(mobi_init(), mobi_free);
 #if defined(_MSC_VER)
@@ -76,18 +77,18 @@ BookData parseKindleParts(const QString &path)
     FILE *source = fopen(QFile::encodeName(path).constData(), "rb");
 #endif
     std::unique_ptr<FILE, decltype(&fclose)> file(source, fclose);
-    if (!data || !file) throw BookLoadError(QStringLiteral("无法打开 Kindle 文件"));
+    if (!data || !file) throw BookLoadError(uiTr("无法打开 Kindle 文件"));
     const auto status = mobi_load_file(data.get(), file.get());
     if (status == MOBI_FILE_ENCRYPTED || (status == MOBI_SUCCESS && mobi_is_encrypted(data.get())))
-        throw BookLoadError(QStringLiteral("不支持带 DRM 的 Kindle 电子书"));
+        throw BookLoadError(uiTr("不支持带 DRM 的 Kindle 电子书"));
     if (status != MOBI_SUCCESS || !data->rh)
-        throw BookLoadError(QStringLiteral("无法读取 Kindle 记录表"));
+        throw BookLoadError(uiTr("无法读取 Kindle 记录表"));
     const size_t size = mobi_get_text_maxsize(data.get());
     if (size == 0 || size > 256u * 1024 * 1024)
-        throw BookLoadError(QStringLiteral("Kindle 正文长度无效或超出可用范围"));
+        throw BookLoadError(uiTr("Kindle 正文长度无效或超出可用范围"));
     std::unique_ptr<MOBIRawml, decltype(&mobi_free_rawml)> parts(mobi_init_rawml(data.get()), mobi_free_rawml);
     if (!parts || mobi_parse_rawml_opt(parts.get(), data.get(), false, false, true) != MOBI_SUCCESS)
-        throw BookLoadError(QStringLiteral("Kindle 目录或正文片段无法重建"));
+        throw BookLoadError(uiTr("Kindle 目录或正文片段无法重建"));
 
     auto meta = [](char *value) {
         if (!value) return QString();
@@ -177,7 +178,7 @@ BookData parseKindleParts(const QString &path)
         book.wordCount += estimateWordCount(text);
         book.chapters.append(std::move(chapter));
     }
-    if (book.chapters.isEmpty()) throw BookLoadError(QStringLiteral("Kindle 文档中没有可显示的内容"));
+    if (book.chapters.isEmpty()) throw BookLoadError(uiTr("Kindle 文档中没有可显示的内容"));
     addHeadingOutline(book);
     return book;
 #endif

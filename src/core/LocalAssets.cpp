@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "LocalAssets.h"
 #include "BackupArchive.h"
 #include "TextUtils.h"
@@ -13,8 +14,8 @@ QString LocalAssets::bundlePath(const QString &document)
     return document + QStringLiteral(".moread-assets");
 }
 
-LocalAssets::LocalAssets(BookData &book, ResourcePool &pool, const QString &assetFolder)
-    : m_book(book), m_pool(pool), m_base(QFileInfo(book.sourcePath).canonicalPath())
+LocalAssets::LocalAssets(BookData &book, ResourcePool &pool, const QString &assetFolder, CompanionData fetch)
+    : m_book(book), m_pool(pool), m_base(QFileInfo(book.sourcePath).canonicalPath()), m_fetch(std::move(fetch))
 {
     if (!assetFolder.isEmpty()) {
         m_base = QDir(assetFolder).canonicalPath();
@@ -49,11 +50,17 @@ QString LocalAssets::resolve(const QString &url, bool isStyle)
     if (!ref.isValid() || !ref.isRelative() || !ref.authority().isEmpty())
         return {};
     const QString rel = QDir::cleanPath(ref.path(QUrl::FullyDecoded));
-    if (rel.isEmpty() || QDir::isAbsolutePath(rel) || rel == QStringLiteral("..") || rel.startsWith(QStringLiteral("../"))
+    if (rel.isEmpty() || rel == QStringLiteral(".") || QDir::isAbsolutePath(rel) || rel == QStringLiteral("..") || rel.startsWith(QStringLiteral("../"))
         || rel.contains(QLatin1Char(':')) || rel.contains(QLatin1Char('\\')) || rel.contains(QChar::Null))
         return {};
     if (isStyle && QFileInfo(rel).suffix().compare(QStringLiteral("css"), Qt::CaseInsensitive) != 0)
         return {};
+    // Only report missing local references. Remote URLs and paths outside
+    // the book folder are intentionally ignored above.
+    const auto missing = [this]() -> QString {
+        m_book.missingLocalAssets = true;
+        return {};
+    };
     const QString key = QStringLiteral("r-") + QString::fromLatin1(rel.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
     const qint64 limit = (isStyle ? 2 : 16) * 1024 * 1024;
     QByteArray bytes;
@@ -63,29 +70,27 @@ QString LocalAssets::resolve(const QString &url, bool isStyle)
         if (!m_bundle.contains(key) && !m_oldEntry.isEmpty() && (m_oldKey.isEmpty() || m_oldKey == key))
             entry = m_oldEntry;
         if (m_bundle.entrySize(entry) > 0 && m_bundle.entrySize(entry) <= limit) bytes = m_bundle.read(entry);
-        if (bytes.isEmpty()) {
-            m_book.missingLocalAssets = true;
-            return {};
-        }
-        if (entry == m_oldEntry && isStyle && (bytes.contains('\0') || !bytes.contains('{'))) {
-            m_book.missingLocalAssets = true;
-            return {};
-        }
+        if (bytes.isEmpty()) return missing();
+        if (entry == m_oldEntry && isStyle && (bytes.contains('\0') || !bytes.contains('{'))) return missing();
+    } else if (m_fetch) {
+        bytes = m_fetch(isStyle ? QStringLiteral("style") : QStringLiteral("image"), rel);
+        if (bytes.isEmpty() || bytes.size() > limit) return missing();
+        source = rel;
     } else {
         const QDir base(m_base);
         source = QFileInfo(base.filePath(rel)).canonicalFilePath();
         if (m_base.isEmpty() || source.isEmpty() || base.relativeFilePath(source).startsWith(QStringLiteral("../"))
             || QDir::isAbsolutePath(base.relativeFilePath(source)))
-            return {};
+            return missing();
         QFile file(source);
         if (!QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly) || file.size() > limit)
-            return {};
+            return missing();
         bytes = file.readAll();
     }
     const QString result = isStyle ? decodeText(bytes) : m_pool.addImage(bytes);
     if (!m_oldEntry.isEmpty() && !result.isEmpty()) m_oldKey = key;
-    if (m_bundle.isValid() && result.isEmpty()) m_book.missingLocalAssets = true;
-    if (!result.isEmpty() && !source.isEmpty())
+    if (result.isEmpty()) return missing();
+    if (!source.isEmpty())
         m_book.localAssetFiles.insert(key, source);
     return result;
 }
@@ -102,7 +107,7 @@ bool LocalAssets::save(const BookData &book, const QString &target, QString *err
         if (QFile::copy(src, bundle))
             return true;
         if (error)
-            *error = QStringLiteral("无法复制图书的图片与样式包");
+            *error = uiTr("无法复制图书的图片与样式包");
         return false;
     }
     QList<QPair<QString, QString>> entries;

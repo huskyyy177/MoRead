@@ -7,7 +7,7 @@
 
 #include <QPointF>
 #include <QPolygonF>
-#include <QPdfSelection>
+#include "PdfReadSession.h"
 #include <QRectF>
 #include <QTransform>
 #include <QColor>
@@ -24,12 +24,10 @@
 #include <QVariantMap>
 #include <memory>
 #include <vector>
+#include <thread>
 
 class QPainter;
 class QBuffer;
-class QPdfDocument;
-class QPdfBookmarkModel;
-class QPdfLinkModel;
 class QTextDocument;
 
 namespace mread {
@@ -37,6 +35,10 @@ namespace mread {
 class BookTextDocument;
 class PdfWorkspace;
 class PdfStudio;
+class PdfOrganizer;
+class PdfTrust;
+class DocumentInspector;
+class PublicationView;
 class TranslationClient;
 struct ThemeSpec;
 
@@ -49,11 +51,16 @@ class ReaderEngine : public QObject
     Q_PROPERTY(bool hasFixedText READ hasFixedText NOTIFY ocrChanged)
     Q_PROPERTY(bool ocrSupported READ ocrSupported NOTIFY ocrChanged)
     Q_PROPERTY(bool ocrHere READ ocrHere NOTIFY ocrChanged)
+    Q_PROPERTY(bool exportingOcr READ exportingOcr NOTIFY ocrChanged)
     Q_PROPERTY(int ocrCount READ ocrCount NOTIFY ocrChanged)
     Q_PROPERTY(bool comic READ comic NOTIFY bookChanged)
     Q_PROPERTY(bool stripMode READ stripMode WRITE setStripMode NOTIFY viewChanged)
     Q_PROPERTY(bool rightToLeftPages READ rightToLeftPages WRITE setRightToLeftPages NOTIFY viewChanged)
     Q_PROPERTY(QVariantList pdfAssociations READ pdfAssociations NOTIFY pdfToolsChanged)
+    Q_PROPERTY(QObject *publication READ publication CONSTANT)
+    Q_PROPERTY(QObject *pdfOrganizer READ pdfOrganizer CONSTANT)
+    Q_PROPERTY(QObject *pdfTrust READ pdfTrust CONSTANT)
+    Q_PROPERTY(QObject *inspector READ inspector CONSTANT)
     Q_PROPERTY(QObject *pdfStudio READ pdfStudio CONSTANT)
     Q_PROPERTY(QVariantMap pdfInfo READ pdfInfo NOTIFY pdfToolsChanged)
     Q_PROPERTY(QVariantList embeddedNotes READ embeddedNotes NOTIFY pdfToolsChanged)
@@ -92,7 +99,7 @@ class ReaderEngine : public QObject
     Q_PROPERTY(bool pageAnimation READ pageAnimation WRITE setPageAnimation NOTIFY settingsChanged)
     Q_PROPERTY(int zoomPercent READ zoomPercent NOTIFY zoomChanged)
     Q_PROPERTY(QVariantMap themeColors READ themeColors NOTIFY themeChanged)
-    Q_PROPERTY(QVariantList themeList READ themeList CONSTANT)
+    Q_PROPERTY(QVariantList themeList READ themeList NOTIFY themeChanged)
     Q_PROPERTY(bool hasSelection READ hasSelection NOTIFY selectionChanged)
     Q_PROPERTY(QString selectedText READ selectedText NOTIFY selectionChanged)
     Q_PROPERTY(bool selectedIsImage READ selectedIsImage NOTIFY selectionChanged)
@@ -120,11 +127,14 @@ class ReaderEngine : public QObject
     Q_PROPERTY(bool cropMargins READ cropMargins WRITE setCropMargins NOTIFY viewChanged)
     Q_PROPERTY(bool pdfDark READ pdfDark WRITE setPdfDark NOTIFY viewChanged)
     Q_PROPERTY(bool pdfPasswordRequired READ pdfPasswordRequired NOTIFY passwordChanged)
+    Q_PROPERTY(bool recipientPdf READ recipientPdf NOTIFY bookChanged)
+    Q_PROPERTY(bool recipientBusy READ recipientBusy NOTIFY recipientBusyChanged)
     Q_PROPERTY(QString footnoteText READ footnoteText NOTIFY footnoteChanged)
     Q_PROPERTY(bool footnoteVisible READ footnoteVisible NOTIFY footnoteChanged)
     Q_PROPERTY(bool speaking READ speaking NOTIFY speechChanged)
     Q_PROPERTY(bool focusMode READ focusMode WRITE setFocusMode NOTIFY viewChanged)
     Q_PROPERTY(QVariantList customFonts READ customFonts NOTIFY fontsChanged)
+    Q_PROPERTY(bool bookFontsOffered READ bookFontsOffered NOTIFY fontsChanged)
     Q_PROPERTY(QVariantList shortcutList READ shortcutList NOTIFY shortcutsChanged)
     Q_PROPERTY(bool lookupSuccess READ lookupSuccess NOTIFY lookupChanged)
     Q_PROPERTY(QString lookupStatus READ lookupStatus NOTIFY lookupChanged)
@@ -146,16 +156,26 @@ class ReaderEngine : public QObject
 
 public:
     explicit ReaderEngine(LibraryModel *library, QObject *parent = nullptr);
+    QObject *inspector() const;
     ~ReaderEngine() override;
-    bool hasFixedText() const { return isPdf() || (m_book && (m_book->wordPage || !m_book->fixedPages.isEmpty()
+    bool hasFixedText() const { return (isPdf() && !recipientPdf()) || (m_book && (m_book->wordPage || !m_book->fixedPages.isEmpty()
                                                     || (m_book->fixedLayout && !m_ocrPages.isEmpty()))); }
     bool ocrSupported() const;
     bool ocrHere() const;
+    bool exportingOcr() const { return m_exportingOcr; }
+    Q_INVOKABLE void cancelStructuredOcr() { m_ocrExport.request_stop(); }
     int ocrCount() const { return m_ocrPages.size(); }
     Q_INVOKABLE bool recognizePage(bool replace = false);
-    Q_INVOKABLE bool recognizeBook();
-    Q_INVOKABLE bool recognizeSelection();
+    Q_INVOKABLE bool recognizeBook(bool force = false);
+    Q_INVOKABLE QVariantMap ocrVersion(int page, qint64 version) const;
+    Q_INVOKABLE bool restoreOcrVersion(int page, qint64 version, const QString &before);
+    Q_INVOKABLE QString ocrProofImage(int page);
+    Q_INVOKABLE bool recognizeSelection(const QString &mode = {});
+    Q_INVOKABLE bool recognizeOcrBlock(int page, int index, const QString &mode);
+    Q_INVOKABLE QVariantMap ocrAnalysis() const;
+    Q_INVOKABLE bool correctOcr(int page, const QString &before, const QString &replacement);
     Q_INVOKABLE QString recognizedText() const;
+    Q_INVOKABLE bool exportStructuredOcr(const QString &target);
     bool isPdf() const { return m_book && m_book->isPdf; }
     Q_INVOKABLE ReaderEngine *createSession(QObject *owner);
     Q_INVOKABLE void releasePageCache();
@@ -241,6 +261,8 @@ public:
     bool cropMargins() const { return m_cropMargins; }
     bool pdfDark() const { return m_pdfDark; }
     bool pdfPasswordRequired() const { return m_pdfPasswordRequired; }
+    bool recipientPdf() const { return m_book && m_book->recipientPdf; }
+    bool recipientBusy() const { return m_recipientBusy; }
     QString footnoteText() const { return m_footnoteText; }
     bool footnoteVisible() const { return m_footnoteVisible; }
     bool speaking() const { return m_speaking; }
@@ -338,11 +360,17 @@ public:
     Q_INVOKABLE void setFocusMode(bool value);
     Q_INVOKABLE void scrollBy(qreal dy);
     QVariantMap pdfInfo() const;
+    QObject *pdfOrganizer() const;
+    QObject *pdfTrust() const;
+    QObject *publication() const;
+    Q_INVOKABLE QVariantMap redactionSelection() const;
+    Q_INVOKABLE bool processPdf(const QString &operation, const QString &target, const QVariantMap &options);
     QObject *pdfStudio() const;
     Q_INVOKABLE bool openPdfStudio(bool trusted);
     Q_INVOKABLE QVariantMap verifyPdfSignature(int page, int number) const;
     Q_INVOKABLE QString signPdf(const QString &destination, int page, int number, const QString &reason,
-                                const QString &location, const QString &position);
+                                const QString &location, const QString &position,
+                                const QString &tsa = {}, bool fetchRevocation = false);
     QVariantList pdfAssociations() const;
     QVariantList embeddedNotes() const;
     QVariantList pdfFields() const;
@@ -355,9 +383,13 @@ public:
     Q_INVOKABLE QString savePdf(const QString &path, bool replaceCurrent);
     Q_INVOKABLE QString saveSearchablePdf(const QString &path);
     Q_INVOKABLE bool unlockPdf(const QString &password);
+    Q_INVOKABLE void unlockRecipient(const QUrl &identity, const QString &password);
+    Q_INVOKABLE void cancelRecipient();
     Q_INVOKABLE QString pdfThumbnail(int page, int width = 110);
     Q_INVOKABLE void closeFootnote();
     Q_INVOKABLE void importFontFile(const QString &path);
+    bool bookFontsOffered() const { return m_book && bool(m_book->trustedFonts); }
+    Q_INVOKABLE bool allowCurrentBookFonts();
     Q_INVOKABLE void reloadCustomFonts();
     Q_INVOKABLE QString shortcut(const QString &action, const QString &defaultSequence) const;
     Q_INVOKABLE bool setShortcut(const QString &action, const QString &sequence);
@@ -411,6 +443,7 @@ signals:
     void historyChanged();
     void notice(const QString &text);
     void passwordChanged();
+    void recipientBusyChanged();
     void footnoteChanged();
     void speechChanged();
     void fontsChanged();
@@ -421,6 +454,9 @@ signals:
 
 private:
     friend class FormatTests;
+    friend class PublicationView;
+    friend class PdfTrust;
+    friend class DocumentInspector;
     qreal progressAt(int page) const;
     struct Highlight {
         bool valid = false;
@@ -495,6 +531,7 @@ private:
     void updatePaginationIndex(bool publish);
     void continuePagination();
     bool loadFixedPdf(const QString &path, const QString &password = {});
+    void finishUnlock();
     void buildToc();
     void buildTocVariant();
     int pageForPosition(int chapter, int pos) const;
@@ -505,6 +542,7 @@ private:
     int currentBookmarkIndex() const;
     QString currentPageText(int limit = -1) const;
     QString readingText(int side, QVector<int> *positions) const;
+    bool allowsTextCopy() const;
     Locator currentLocation() const;
     int chapterStart(int chapter) const;
     int chapterForGlobalPage(int page) const;
@@ -567,9 +605,9 @@ private:
     void updateSelectedTextForRange(int endPage = -1);
     void setFixedZoom(qreal zoom);
     void centerOnNormalized(int page, const QPointF &norm);
-    bool pdfTextSelectionAt(int page, const QPointF &pagePt, QPdfSelection *sel, QPointF *anchor) const;
-    bool snapPdfTextPoint(int page, const QPointF &pagePt, QPdfSelection *sel, QPointF *anchor) const;
-    QList<QPolygonF> pdfSelectionPolygons(const QPdfSelection &sel, int page) const;
+    bool pdfTextSelectionAt(int page, const QPointF &pagePt, ReadSelection *sel, QPointF *anchor) const;
+    bool snapPdfTextPoint(int page, const QPointF &pagePt, ReadSelection *sel, QPointF *anchor) const;
+    QList<QPolygonF> pdfSelectionPolygons(const ReadSelection &sel, int page) const;
     QList<QRectF> normalizedRectList(const QList<QPolygonF> &polys) const;
     int inkAnchorLocalPage(const AnnotationRecord &a, int chapter) const;
     bool inkOnVisiblePage(const AnnotationRecord &a) const;
@@ -586,7 +624,6 @@ private:
     void persistBookSettings();
     void loadBookSettingsForCurrent();
     void preprocessText(BookTextDocument *doc) const;
-    void applyLayoutRefinements(QTextDocument *doc) const;
     QRectF pdfCropRect(int page) const;
     void computePdfCrop(int page, const QImage &rotatedImage) const;
     QTransform pdfRotationTransform() const;
@@ -610,16 +647,17 @@ private:
     QString m_errorMessage;
 
     std::unique_ptr<QBuffer> m_fixedBuffer;
-    std::unique_ptr<QPdfDocument> m_pdf;
-    std::unique_ptr<PdfWorkspace> m_nativePdf;
+    std::unique_ptr<PdfReadSession> m_pdf;
+    PdfReadSession *m_nativePdf = nullptr; // Non-owning, available only with native workspace.
     PdfStudio *m_studio = nullptr;
+    PdfOrganizer *m_organizer = nullptr;
+    PdfTrust *m_trust = nullptr;
+    DocumentInspector *m_inspector = nullptr;
+    PublicationView *m_publication = nullptr;
     QTimer m_pdfScan;
     QString m_pdfOpenError;
     bool m_pdfLinked = false;
     bool m_cachePaused = false;
-    std::unique_ptr<QPdfBookmarkModel> m_pdfBookmarks;
-    std::unique_ptr<QPdfLinkModel> m_pdfLinks;
-    mutable int m_pdfLinksPage = -1;
     std::vector<std::unique_ptr<BookTextDocument>> m_docs;
     struct FlowFragment {
         int begin = 0;
@@ -683,6 +721,8 @@ private:
     bool m_scrolling = false;
     QString m_pdfPath;
     bool m_pdfPasswordRequired = false;
+    bool m_recipientBusy = false;
+    std::jthread m_recipientWork;
     mutable QHash<int, QRectF> m_pdfCropCache;
     QHash<QString, QString> m_thumbCache;
     QString m_footnoteText;
@@ -735,10 +775,14 @@ private:
     WordLayer pageWords(int page) const;
     QString fixedText(int page) const;
     int ocrPage() const;
-    QString m_ocrStamp, m_ocrRequest;
+    QImage ocrArea(int page, const QRectF &box);
+    bool analyzeImage(const QImage &image, const QString &mode);
+    QString m_ocrStamp, m_ocrRequest, m_ocrMode;
     QSet<int> m_ocrPages;
     mutable QCache<int, WordLayer> m_ocrCache{8};
     QTimer m_ocrTimer;
+    bool m_exportingOcr = false;
+    std::jthread m_ocrExport;
     bool m_ocrSearchPending = false;
     int m_checkedTextPage = -1;
     int m_emptyPageNotice = -1;

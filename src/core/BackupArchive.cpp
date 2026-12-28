@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "BackupArchive.h"
 #include "ZipArchive.h"
 
@@ -206,14 +207,14 @@ bool recordMissingFiles(const QString &snapshot, const QString &bookDirectory, Q
         return q.exec();
     }();
     QSqlDatabase::removeDatabase(connection);
-    return success || fail(error, QStringLiteral("书库副本已更改或无法读取快照，请检查原文件"));
+    return success || fail(error, uiTr("书库副本已更改或无法读取快照，请检查原文件"));
 }
 
 bool write(const QString &path, const QList<QPair<QString, QString>> &files, QString *error)
 {
     QSaveFile out(path);
     if (files.size() > 200000 || !out.open(QIODevice::WriteOnly))
-        return fail(error, QStringLiteral("无法创建备份，请检查目录权限和文件数量"));
+        return fail(error, uiTr("无法创建备份，请检查目录权限和文件数量"));
     const auto now = QDateTime::currentDateTime();
     const quint16 time = quint16((now.time().hour() << 11) | (now.time().minute() << 5) | (now.time().second() / 2));
     const quint16 date = quint16(((qMax(1980, now.date().year()) - 1980) << 9) | (now.date().month() << 5) | now.date().day());
@@ -226,19 +227,19 @@ bool write(const QString &path, const QList<QPair<QString, QString>> &files, QSt
         Entry e;
         e.name = name.toUtf8();
         if (!validPath(name) || e.name.size() > max16 || names.contains(name.toLower()) || !file.open(QIODevice::ReadOnly))
-            return fail(error, QStringLiteral("无法备份文件：%1").arg(name));
+            return fail(error, uiTr("无法备份文件：%1").arg(name));
         names.insert(name.toLower());
         e.large = file.size() >= 0xf0000000LL;
         e.offset = out.pos();
         writeHeader(stream, e, time, date, false);
         if (!writeContents(file, out, e))
-            return fail(error, QStringLiteral("备份读写失败：%1").arg(name));
+            return fail(error, uiTr("备份读写失败：%1").arg(name));
         const auto end = out.pos();
         if (!out.seek(e.offset))
-            return fail(error, QStringLiteral("无法写入备份目录"));
+            return fail(error, uiTr("无法写入备份目录"));
         writeHeader(stream, e, time, date, false);
         if (stream.status() != QDataStream::Ok || !out.seek(end))
-            return fail(error, QStringLiteral("无法完成备份文件"));
+            return fail(error, uiTr("无法完成备份文件"));
         entries.append(e);
     }
     const quint64 start = out.pos();
@@ -255,7 +256,7 @@ bool write(const QString &path, const QList<QPair<QString, QString>> &files, QSt
     stream << quint32(0x06054b50) << quint16(0) << quint16(0) << n << n
            << quint32(qMin<quint64>(max32, end - start)) << quint32(qMin<quint64>(max32, start)) << quint16(0);
     if (stream.status() != QDataStream::Ok || !out.commit())
-        return fail(error, QStringLiteral("备份写入失败，请检查剩余磁盘空间"));
+        return fail(error, uiTr("备份写入失败，请检查剩余磁盘空间"));
     return true;
 }
 
@@ -268,22 +269,22 @@ bool extractAndValidate(const QString &path, const QString &destination, QString
     const auto names = zip.names();
     for (const auto &name : names) {
         if (zip.hasNonCanonicalNames() || !validPath(name))
-            return fail(error, QStringLiteral("备份中的文件路径无效"));
+            return fail(error, uiTr("备份中的文件路径无效"));
         if (name == QStringLiteral("library.sqlite") || name.endsWith(QStringLiteral("/library.sqlite"))) {
             if (!dbName.isEmpty())
-                return fail(error, QStringLiteral("备份中存在多份数据库"));
+                return fail(error, uiTr("备份中存在多份数据库"));
             dbName = name;
         }
     }
     if (dbName.isEmpty())
-        return fail(error, QStringLiteral("备份包中没有 library.sqlite"));
+        return fail(error, uiTr("备份包中没有 library.sqlite"));
     const QDir dir(destination);
     const QString prefix = dbName.left(dbName.size() - QStringLiteral("library.sqlite").size());
     const QStorageInfo disk(destination);
     qint64 available = disk.isValid() && disk.bytesAvailable() >= 0 ? disk.bytesAvailable() : std::numeric_limits<qint64>::max();
     for (const auto &sub : {QStringLiteral("books"), QStringLiteral("covers"), QStringLiteral("fonts")})
         if (!dir.mkpath(sub))
-            return fail(error, QStringLiteral("无法创建恢复目录"));
+            return fail(error, uiTr("无法创建恢复目录"));
     for (const auto &name : names) {
         if (!name.startsWith(prefix))
             continue;
@@ -293,12 +294,12 @@ bool extractAndValidate(const QString &path, const QString &destination, QString
             continue;
         const qint64 size = zip.entrySize(name);
         if (size < 0 || size > available)
-            return fail(error, QStringLiteral("备份文件大小异常或磁盘空间不足"));
+            return fail(error, uiTr("备份文件大小异常或磁盘空间不足"));
         available -= size;
         QSaveFile staged(dir.filePath(rel));
         if (!QDir().mkpath(QFileInfo(staged.fileName()).absolutePath()) || !staged.open(QIODevice::WriteOnly)
             || !zip.extractTo(name, staged, size) || !staged.commit())
-            return fail(error, QStringLiteral("无法解压或校验备份文件：%1").arg(rel));
+            return fail(error, uiTr("无法解压或校验备份文件：%1").arg(rel));
     }
     const QString connection = QUuid::createUuid().toString();
     bool valid = false;
@@ -309,7 +310,7 @@ bool extractAndValidate(const QString &path, const QString &destination, QString
     }
     QSqlDatabase::removeDatabase(connection);
     if (!valid)
-        return fail(error, QStringLiteral("书库数据库损坏、版本不兼容或书籍副本不完整，未替换当前书库"));
+        return fail(error, uiTr("书库数据库损坏、版本不兼容或书籍副本不完整，未替换当前书库"));
     return true;
 }
 

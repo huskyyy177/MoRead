@@ -1,9 +1,12 @@
+#include "core/UiText.h"
 #include "PdfTextLayer.h"
 #ifdef MOREAD_HAS_MUPDF
 #include "BookData.h"
 #include "LibraryStore.h"
 #include <QFile>
 #include <QMap>
+#include <QImage>
+#include <QTransform>
 #include <QScopeGuard>
 #include <algorithm>
 #include <cmath>
@@ -12,7 +15,7 @@
 static QByteArray glyphlessFont()
 {
     QFile file(QStringLiteral(":/assets/GlyphLessFont.ttf"));
-    if (!file.open(QFile::ReadOnly)) throw QStringLiteral("找不到 PDF 文字层字体");
+    if (!file.open(QFile::ReadOnly)) throw mread::uiTr("找不到 PDF 文字层字体");
     return file.readAll();
 }
 
@@ -48,7 +51,7 @@ struct TextLayer {
         for (auto scalar : text.toUcs4()) {
             auto found = codes.constFind(scalar);
             if (found == codes.cend()) {
-                if (codes.size() >= 65534) throw QStringLiteral("单份 PDF 的识别字符种类过多");
+                if (codes.size() >= 65534) throw uiTr("单份 PDF 的识别字符种类过多");
                 found = codes.insert(scalar, int(codes.size()) + 1);
             }
             bytes += hex4(found.value());
@@ -121,7 +124,7 @@ struct TextLayer {
 
     void addPage(int page, pdf_obj *font, const WordLayer &layer)
     {
-        if (layer.spans.isEmpty()) throw QStringLiteral("第 %1 页的识别坐标不可用，请重新识别").arg(page+1);
+        if (layer.spans.isEmpty()) throw uiTr("第 %1 页的识别坐标不可用，请重新识别").arg(page+1);
         auto *entry = MU(pdf_lookup_page_obj(ctx, doc, page));
         auto *base = MU(pdf_dict_gets_inheritable(ctx, entry, "Resources"));
         auto resources = hold(base ? MU(pdf_copy_dict(ctx, base)) : MU(pdf_new_dict(ctx, doc, 1)));
@@ -139,29 +142,46 @@ struct TextLayer {
         const auto pageBox = fz_transform_rect(box, view);
         const auto inverse = fz_invert_matrix(view);
         const float w = pageBox.x1-pageBox.x0, h = pageBox.y1-pageBox.y0;
-        if (!(w > 0 && h > 0 && std::isfinite(w) && std::isfinite(h))) throw QStringLiteral("无效的 PDF 页面尺寸");
+        if (!(w > 0 && h > 0 && std::isfinite(w) && std::isfinite(h))) throw uiTr("无效的 PDF 页面尺寸");
         QByteArray data = "q\nBT\n3 Tr\n/" + key + " 1 Tf\n";
+        // OCR boxes are stored in source-page coordinates. Position words in
+        // the recognized reading direction before projecting the baseline and
+        // cap height back through the PDF page's own Rotate and CropBox.
+        const int turn = layer.rotation;
+        if (turn != 0 && turn != 90 && turn != 180 && turn != 270)
+            throw uiTr("第 %1 页的识别坐标不可用，请重新识别").arg(page + 1);
+        const auto pageFromText = QImage::trueMatrix(QTransform().rotate(turn), 1, 1);
+        const auto textFromPage = pageFromText.inverted();
+        const auto point = [&](qreal x, qreal y) {
+            const auto pos = pageFromText.map(QPointF(x, y));
+            return fz_make_point(pageBox.x0 + float(w * pos.x()), pageBox.y0 + float(h * pos.y()));
+        };
         const QStringView text(layer.text);
         for (int i = 0; i < layer.spans.size(); ++i) {
             const auto &span = layer.spans.at(i);
             auto words = encoded(text.mid(span.start, span.end - span.start));
-            const auto rect = span.box;
+            const auto rect = textFromPage.mapRect(span.box);
             auto width = rect.width();
-            if (i+1 < layer.spans.size() && !span.vertical) {
+            if (i+1 < layer.spans.size() && span.vertical == bool(turn % 180)) {
                 const auto &next = layer.spans.at(i+1);
+                const auto following = textFromPage.mapRect(next.box);
                 auto gap = text.mid(span.end, qMax(0, next.start-span.end));
-                if (gap.contains(QLatin1Char(' ')) && !gap.contains(QLatin1Char('\n')) && next.box.left() > rect.left()) {
+                if (gap.contains(QLatin1Char(' ')) && !gap.contains(QLatin1Char('\n')) && following.left() > rect.left()) {
                     words += encoded(u" ");
-                    width = next.box.left() - rect.left();
+                    width = following.left() - rect.left();
                 }
             }
             if (words.isEmpty()) continue;
-            const auto transform = fz_concat(fz_make_matrix(float(2*w*width/(words.size()/4)), 0, 0, float(-h*rect.height()),
-                                pageBox.x0 + float(w*rect.x()), pageBox.y0 + float(h*(rect.y()+.8*rect.height()))), inverse);
+            const auto baseline = rect.y() + .8 * rect.height();
+            const auto origin = point(rect.left(), baseline);
+            const auto advance = point(rect.left() + 2 * width / (words.size()/4), baseline);
+            const auto top = point(rect.left(), baseline - rect.height());
+            const auto transform = fz_concat(fz_make_matrix(advance.x - origin.x, advance.y - origin.y,
+                                    top.x - origin.x, top.y - origin.y, origin.x, origin.y), inverse);
             for (auto n : {transform.a, transform.b, transform.c, transform.d, transform.e, transform.f})
                 data += QByteArray::number(n, 'f', 4) + ' ';
             data += "Tm <" + words + "> Tj\n";
-            if (data.size() > (32 << 20)) throw QStringLiteral("单页识别结果过大");
+            if (data.size() > (32 << 20)) throw uiTr("单页识别结果过大");
         }
         data += "ET\nQ\n";
         auto extra = stream(data);
@@ -183,7 +203,7 @@ struct TextLayer {
 } // namespace
 
 void addTextLayers(fz_context *ctx, pdf_document *doc, const QString &bookId,
-                   const QString &stamp, const QSet<int> &pages)
+                   const QString &stamp, const QSet<int> &pages, const QMap<int,WordLayer> *supplied)
 {
     TextLayer writer{ctx, doc};
     auto font = writer.hold(MU(pdf_new_dict(ctx, doc, 6)));
@@ -191,7 +211,7 @@ void addTextLayers(fz_context *ctx, pdf_document *doc, const QString &bookId,
     auto order = pages.values();
     std::sort(order.begin(), order.end());
     for (int page : std::as_const(order))
-        writer.addPage(page, reference.get(), LibraryStore::ocrLayer(bookId, stamp, page));
+        writer.addPage(page, reference.get(), supplied ? supplied->value(page) : LibraryStore::ocrLayer(bookId, stamp, page));
     writer.embed(font.get());
 }
 } // namespace mread::nativepdf

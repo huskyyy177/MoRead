@@ -1,6 +1,11 @@
 #include "ReaderWindowFixture.h"
+#include "core/CoverFactory.h"
 #include "core/LocalExtensions.h"
 #include <QClipboard>
+#include <QQmlComponent>
+#include <QScopeGuard>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QPdfWriter>
 #include <QPainter>
 #include <QPdfDocument>
@@ -47,6 +52,32 @@ private slots:
 
     void cleanup() { checkWindow(); }
     void cleanupTestCase() { stopWindow(); }
+
+    void importedCoverStripsMetadataAndFlattensTransparency()
+    {
+        const auto source = dir.filePath(QStringLiteral("封面-图像.png"));
+        const auto target = dir.filePath(QStringLiteral("thumbnail.jpg"));
+        QImage original(2400, 1200, QImage::Format_ARGB32);
+        original.fill(Qt::transparent);
+        original.setText(QStringLiteral("Comment"), QStringLiteral("PRIVATE-SHELF-TAG"));
+        QPainter brush(&original);
+        brush.fillRect(0, 0, 1200, 1200, QColor(24, 134, 169));
+        brush.end();
+        QVERIFY(original.save(source));
+        QVERIFY(CoverFactory::importCover(source, target, 600));
+        QImage result(target);
+        QCOMPARE(result.size(), QSize(600, 300));
+        QVERIFY(!result.hasAlphaChannel());
+        const auto colored = result.pixelColor(110, 108);
+        QVERIFY(colored.red() < 32 && colored.green() > 125 && colored.blue() > 158);
+        QVERIFY(result.pixelColor(485, 96).lightness() > 249);
+        QVERIFY(!result.text().contains(QStringLiteral("PRIVATE-SHELF-TAG")));
+        const auto rejected = dir.filePath(QStringLiteral("bad-cover.jpg"));
+        QVERIFY(!CoverFactory::importCover(dir.filePath(QStringLiteral("translation.txt")), rejected));
+        QVERIFY(!QFileInfo::exists(rejected));
+        QVERIFY(!CoverFactory::importCover(source, source));
+        QCOMPARE(QImage(source).text(QStringLiteral("Comment")), QStringLiteral("PRIVATE-SHELF-TAG"));
+    }
 
     void directSelectionAndPointerModes()
     {
@@ -129,6 +160,56 @@ private slots:
         QCOMPARE(evaluate(QStringLiteral("appWindow.readerItem().pointerTool")).toString(), QStringLiteral("hand"));
     }
 
+    void accessibleReadingWithCopyRestricted()
+    {
+        open(QStringLiteral("article"));
+        auto *panel = window->findChild<QObject *>(QStringLiteral("accessibleReader"));
+        QVERIFY(panel);
+        // Model an accessibility-only permission without creating credentials.
+        QQmlComponent component(qml.get());
+        component.setData(R"(
+            import QtQuick
+            QtObject {
+                property bool isPdf: true
+                property var pdfInfo: ({ canCopy: false, canAccess: true })
+                property string title: "Inlet"
+                property int currentPage: 0
+                property int totalPages: 2
+                property bool activeDual: false
+                property bool paginating: false
+                signal bookChanged()
+                signal ocrChanged()
+                function textForReading(side) { return currentPage === 0 ? "Estuary" : "Low tide" }
+                function nextPage() { currentPage = 1 }
+                function prevPage() { currentPage = 0 }
+            }
+        )", QUrl());
+        QScopedPointer<QObject> simulated(component.create());
+        QVERIFY2(simulated, qPrintable(component.errorString()));
+        const auto previous = panel->property("engine");
+        auto restore = qScopeGuard([&] {
+            QMetaObject::invokeMethod(panel, "close");
+            panel->setProperty("engine", previous);
+        });
+        QVERIFY(panel->setProperty("engine", QVariant::fromValue(simulated.data())));
+        QVERIFY(QMetaObject::invokeMethod(panel, "open"));
+        QTRY_VERIFY(visual(QStringLiteral("accessibleBody")) && visual(QStringLiteral("accessibleBody"))->hasActiveFocus());
+        auto *body = visual(QStringLiteral("accessibleBody"));
+        QCOMPARE(body->property("text").toString(), QStringLiteral("Estuary"));
+        QVERIFY(!body->property("selectByMouse").toBool());
+        QVERIFY(!body->property("selectByKeyboard").toBool());
+        key(Qt::Key_A, Qt::ControlModifier);
+        QVERIFY(body->property("selectedText").toString().isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(body, "selectAll"));
+        QVERIFY(!body->property("selectedText").toString().isEmpty());
+        QSignalSpy changed(QGuiApplication::clipboard(), &QClipboard::dataChanged);
+        key(Qt::Key_C, Qt::ControlModifier);
+        key(Qt::Key_Insert, Qt::ControlModifier);
+        QCOMPARE(changed.count(), 0);
+        key(Qt::Key_Right, Qt::AltModifier);
+        QTRY_COMPARE(body->property("text").toString(), QStringLiteral("Low tide"));
+    }
+
     void keyboardTextAndAnnotation()
     {
         open(QStringLiteral("translation"));
@@ -166,6 +247,61 @@ private slots:
         QVERIFY(visual(QStringLiteral("readingMore")));
         auto *more = visual(QStringLiteral("readingMore"));
         QTRY_VERIFY_WITH_TIMEOUT(more->mapToScene(QPointF(more->width(),12)).x() <= window->width(), 800);
+    }
+
+    void stableCommandsAndPermissionReview()
+    {
+        using namespace Qt::StringLiterals;
+        auto *extensions = qobject_cast<LocalExtensions *>(library->extensions());
+        QVERIFY(extensions);
+        QFile sample(QStringLiteral(MOREAD_SOURCE_DIR "/examples/field-notes.moread.json"));
+        QVERIFY(sample.open(QIODevice::ReadOnly));
+        auto manifest = QJsonDocument::fromJson(sample.readAll()).object();
+        auto actions = manifest.value(u"actions").toArray();
+        QCOMPARE(actions.size(), 6);
+        auto excess = manifest;
+        auto permissions = excess.value(u"permissions").toArray();
+        permissions.append(u"clipboard.write"_s);
+        excess.insert(u"permissions"_s, permissions);
+        QVERIFY(!LocalExtensions::validate(excess).isEmpty());
+        auto missing = manifest;
+        auto duplicate = actions;
+        duplicate.append(actions.first());
+        missing.insert(u"actions"_s, duplicate);
+        QVERIFY(!LocalExtensions::validate(missing).isEmpty());
+        QVERIFY(extensions->inspect(sample.fileName()));
+        QCOMPARE(extensions->preview().value(u"permissions"_s).toStringList().size(), 7);
+        QVERIFY(extensions->install());
+        const auto bookmarkKey = u"reader.field-notes/mark"_s;
+        const auto available = extensions->commands();
+        QVERIFY(std::any_of(available.begin(), available.end(), [&](const QVariant &v){
+            return v.toMap().value(u"key"_s) == bookmarkKey;
+        }));
+        auto inspect = actions.takeAt(5).toObject();
+        inspect.insert(u"formats"_s, QJsonArray{u"EPUB"_s});
+        actions.prepend(inspect);
+        manifest.insert(u"actions"_s, actions);
+        manifest.insert(u"version"_s, u"1.1.0"_s);
+        QFile update(dir.filePath(u"update.moread.json"_s));
+        QVERIFY(update.open(QIODevice::WriteOnly));
+        QVERIFY(update.write(QJsonDocument(manifest).toJson()) > 0);
+        update.close();
+        QVERIFY(extensions->inspect(update.fileName()));
+        QVERIFY(extensions->preview().value(u"replaces"_s).toBool());
+        QVERIFY(extensions->install());
+        open(u"translation"_s);
+        QVERIFY(!extensions->execute(reader.get(), u"reader.field-notes/inspect"_s).value(u"done"_s).toBool());
+        const auto pos = int(reader->textForReading(0).indexOf(u"静谧"));
+        QVERIFY(pos >= 0 && reader->selectPageRange(0, pos, pos + 2));
+        const auto search = extensions->execute(reader.get(), u"reader.field-notes/occurrences"_s);
+        QCOMPARE(search.value(u"intent"_s).toString(), u"search"_s);
+        QCOMPARE(search.value(u"query"_s).toString(), u"静谧"_s);
+        QVERIFY(!reader->isCurrentPageBookmarked());
+        QVERIFY(extensions->execute(reader.get(), bookmarkKey).value(u"done"_s).toBool());
+        QVERIFY(reader->isCurrentPageBookmarked());
+        reader->toggleBookmark();
+        QVERIFY(!reader->isCurrentPageBookmarked());
+        QVERIFY(extensions->remove(u"reader.field-notes"_s));
     }
 
     void localCommandsAndTemplates()

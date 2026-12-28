@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "../core/BookData.h"
 #include "../core/BookLoader.h"
 #include "../core/HtmlConverter.h"
@@ -206,16 +207,16 @@ BookData parseMobi(const QString &path)
 {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
-        throw BookLoadError(QStringLiteral("无法打开 MOBI 文件"));
+        throw BookLoadError(uiTr("无法打开 MOBI 文件"));
     const QByteArray header = f.peek(86);
     if (header.size() == 86 && header.mid(60, 8) == "BOOKMOBI") {
         const qint64 first = readBe32(header.constData() + 78);
         if (first < 78 || first > f.size() - 40 || !f.seek(first))
-            throw BookLoadError(QStringLiteral("Kindle 文件头偏移无效"));
+            throw BookLoadError(uiTr("Kindle 文件头偏移无效"));
         const QByteArray meta = f.read(40);
-        if (meta.size() != 40) throw BookLoadError(QStringLiteral("Kindle 文件头不完整"));
+        if (meta.size() != 40) throw BookLoadError(uiTr("Kindle 文件头不完整"));
         if (readBe16(meta.constData() + 12) != 0)
-            throw BookLoadError(QStringLiteral("不支持带 DRM 的 Kindle 电子书"));
+            throw BookLoadError(uiTr("不支持带 DRM 的 Kindle 电子书"));
         if (readBe16(meta.constData()) == 17480 || readBe32(meta.constData() + 36) == 8
             || readBe32(meta.constData() + 24) == 248) {
             f.close();
@@ -225,12 +226,12 @@ BookData parseMobi(const QString &path)
     }
     const QByteArray data = f.readAll();
     if (data.size() < 90)
-        throw BookLoadError(QStringLiteral("MOBI 文件过小或已损坏"));
+        throw BookLoadError(uiTr("MOBI 文件过小或已损坏"));
 
     const char *base = data.constData();
     const quint16 numRecords = readBe16(base + 76);
     if (numRecords < 1 || 78 + int(numRecords) * 8 > data.size())
-        throw BookLoadError(QStringLiteral("MOBI 文件记录表损坏"));
+        throw BookLoadError(uiTr("MOBI 文件记录表损坏"));
 
     QVector<quint32> offsets;
     offsets.reserve(numRecords + 1);
@@ -239,7 +240,7 @@ BookData parseMobi(const QString &path)
     offsets.append(static_cast<quint32>(data.size()));
     for (int i = 0; i < numRecords; ++i) {
         if (offsets[i] > offsets[i + 1] || offsets[i + 1] > static_cast<quint32>(data.size()))
-            throw BookLoadError(QStringLiteral("MOBI 文件记录偏移无效"));
+            throw BookLoadError(uiTr("MOBI 文件记录偏移无效"));
     }
     auto record = [&](int i) -> QByteArray {
         if (i < 0 || i + 1 >= offsets.size())
@@ -249,16 +250,16 @@ BookData parseMobi(const QString &path)
 
     const QByteArray rec0 = record(0);
     if (rec0.size() < 16)
-        throw BookLoadError(QStringLiteral("MOBI 文件头不完整"));
+        throw BookLoadError(uiTr("MOBI 文件头不完整"));
 
     const quint16 compression = readBe16(rec0.constData());
     const quint32 textLength = readBe32(rec0.constData() + 4);
     const quint16 textRecords = readBe16(rec0.constData() + 8);
     const quint16 encryption = readBe16(rec0.constData() + 12);
     if (encryption != 0)
-        throw BookLoadError(QStringLiteral("该 Kindle/MOBI 文件带有 DRM 加密，无法读取。"));
+        throw BookLoadError(uiTr("该 Kindle/MOBI 文件带有 DRM 加密，无法读取。"));
     if (textRecords < 1 || textRecords >= numRecords)
-        throw BookLoadError(QStringLiteral("MOBI 文件没有有效的文本记录"));
+        throw BookLoadError(uiTr("MOBI 文件没有有效的文本记录"));
     if (compression == 17480) return parseKindleParts(path);
 
     BookData book;
@@ -369,7 +370,7 @@ BookData parseMobi(const QString &path)
         else if (compression == 2)
             plain = palmdocDecompress(raw);
         else
-            throw BookLoadError(QStringLiteral("不支持的 MOBI 压缩方式（%1）").arg(compression));
+            throw BookLoadError(uiTr("不支持的 MOBI 压缩方式（%1）").arg(compression));
         textBytes += plain;
         if (textBytes.size() >= static_cast<qsizetype>(textLength) && textLength > 0) {
             textBytes.truncate(static_cast<qsizetype>(textLength));
@@ -377,7 +378,7 @@ BookData parseMobi(const QString &path)
         }
     }
     if (textBytes.isEmpty())
-        throw BookLoadError(QStringLiteral("MOBI 文件正文为空"));
+        throw BookLoadError(uiTr("MOBI 文件正文为空"));
 
     const QString rawHtml = codepage == 65001 ? QString::fromUtf8(textBytes) : decodeCp1252(textBytes);
 
@@ -529,7 +530,7 @@ BookData parseMobi(const QString &path)
         // Last resort: strip tags from raw HTML and present as plain paragraphs.
         QString plain = stripHtml(rawHtml);
         if (collapseWhitespace(plain).isEmpty())
-            throw BookLoadError(QStringLiteral("MOBI 文件中没有找到可读正文"));
+            throw BookLoadError(uiTr("MOBI 文件中没有找到可读正文"));
         QString html;
         int blocks = 0;
         const QStringList lines = plain.split(QLatin1Char('\n'), Qt::SkipEmptyParts);

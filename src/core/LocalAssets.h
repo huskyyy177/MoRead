@@ -10,7 +10,7 @@ namespace mread {
 class LocalAssets
 {
 public:
-    LocalAssets(BookData &book, ResourcePool &pool, const QString &assetFolder = {});
+    LocalAssets(BookData &book, ResourcePool &pool, const QString &assetFolder = {}, CompanionData fetch = {});
     QString image(const QString &url);
     QString style(const QString &url);
     static QString bundlePath(const QString &document);
@@ -24,6 +24,7 @@ private:
     ZipArchive m_bundle;
     QString m_oldEntry, m_oldKey;
     bool m_broken = false;
+    CompanionData m_fetch;
 };
 
 } // namespace mread

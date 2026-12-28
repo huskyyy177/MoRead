@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "../core/BookData.h"
 #include "../core/BookLoader.h"
 #include "../core/LocalAssets.h"
@@ -44,16 +45,16 @@ QString findMeta(const QString &html, const QString &name)
 
 } // namespace
 
-BookData parseHtml(const QString &path, const QString &assetFolder)
+BookData parseHtml(const QString &path, const QString &assetFolder, CompanionData fetch)
 {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
-        throw BookLoadError(QStringLiteral("无法打开 HTML 文件"));
+        throw BookLoadError(uiTr("无法打开 HTML 文件"));
     if (f.size() > 100 * 1024 * 1024)
-        throw BookLoadError(QStringLiteral("HTML 文件过大"));
+        throw BookLoadError(uiTr("HTML 文件过大"));
     const QString raw = decodeText(f.readAll());
     if (f.error() != QFileDevice::NoError)
-        throw BookLoadError(QStringLiteral("无法完整读取 HTML 文件"));
+        throw BookLoadError(uiTr("无法完整读取 HTML 文件"));
 
     BookData book;
     book.format = BookFormat::Html;
@@ -66,7 +67,7 @@ BookData parseHtml(const QString &path, const QString &assetFolder)
         book.author = QStringLiteral("佚名");
 
     ResourcePool pool(book);
-    LocalAssets assets(book, pool, assetFolder);
+    LocalAssets assets(book, pool, assetFolder, std::move(fetch));
     HtmlConvertOptions opts;
     opts.localFile = true;
     opts.styleResolver = [&assets](const QString &href) { return assets.style(href); };
@@ -126,7 +127,7 @@ BookData parseHtml(const QString &path, const QString &assetFolder)
     ch.anchorBlocks = res.anchors;
     ch.footnotes = res.footnotes;
     if (collapseWhitespace(stripHtml(html)).isEmpty() && !html.contains(QStringLiteral("<img")))
-        throw BookLoadError(QStringLiteral("HTML 文件中没有可显示的正文"));
+        throw BookLoadError(uiTr("HTML 文件中没有可显示的正文"));
     book.chapters.append(ch);
     addHeadingOutline(book);
     book.wordCount = estimateWordCount(stripHtml(html));

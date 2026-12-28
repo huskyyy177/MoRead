@@ -52,6 +52,7 @@ class LibraryModel : public QAbstractListModel
     Q_PROPERTY(QObject* ocr READ ocr CONSTANT)
     Q_PROPERTY(QObject* catalog READ catalog CONSTANT)
     Q_PROPERTY(QObject* extensions READ extensions CONSTANT)
+    Q_PROPERTY(QObject* citations READ citations CONSTANT)
     Q_PROPERTY(QObject* updates READ updates CONSTANT)
 
 public:
@@ -88,6 +89,7 @@ public:
     int pendingIndexes() const { return int(m_pendingIndexes.size()); }
     QObject *catalog() const { return m_catalog; }
     QObject *extensions() const { return m_extensions; }
+    QObject *citations() const { return m_citations; }
     QObject *updates() const { return m_updates; }
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
@@ -158,6 +160,7 @@ public:
     Q_INVOKABLE QString exportJson();
     Q_INVOKABLE QVariantList researchEntries(const QString &query, const QString &type, int limit = 100) const;
     Q_INVOKABLE QVariantList citationBooks(const QString &query) const;
+    Q_INVOKABLE QString suggestDoi(const QString &id) const;
     Q_INVOKABLE bool saveCitation(const QString &id, const QVariantMap &fields);
     Q_INVOKABLE QString exportCitations(const QStringList &ids, const QString &format);
     Q_INVOKABLE QString exportResearch(const QString &query, const QString &type, const QString &format);
@@ -270,6 +273,7 @@ private:
     QObject *m_catalog = nullptr;
     QObject *m_extensions = nullptr;
     QObject *m_updates = nullptr;
+    QObject *m_citations = nullptr;
 };
 
 } // namespace mread

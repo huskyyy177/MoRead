@@ -1,6 +1,7 @@
 #include "FixedPage.h"
 #include "TextUtils.h"
 #include "InlineTypesetter.h"
+#include "PublicationFlow.h"
 #include <QTextBlock>
 #include <QTextCursor>
 
@@ -14,8 +15,11 @@
 #include <QSvgRenderer>
 #include <QTextDocument>
 #include <algorithm>
+#include <cmath>
+#include <numeric>
 
 namespace mread {
+QByteArray groupFixedPageText(const QByteArray &pdf);
 namespace {
 QString attr(const QDomElement &e, const QString &name)
 {
@@ -353,6 +357,7 @@ public:
             }
             item.html = u"<p dir=\"%1\" style=\"%2\">%3</p>"_s.arg(rtl ? u"rtl"_s : u"ltr"_s, rules.join(u';').toHtmlEscaped(), content);
         }
+        item.sourceOrder = int(page.items.size());
         if (paper.isValid() || !item.html.isEmpty() || !item.image.isEmpty() || !item.vectorArt.isEmpty()) page.items.append(item);
         qreal used = 0.;
         if (!item.html.isEmpty() && !absolute && value("height").isEmpty()) {
@@ -431,6 +436,200 @@ FixedPage layoutFixedPage(const QString &source, const HtmlConvertOptions &optio
     return builder.page;
 }
 
+namespace {
+template<typename PaintText>
+void paintNode(QPainter &p, const BookData &book, const FixedNode &item, PaintText text)
+{
+    p.save();
+    if (!item.clip.isEmpty()) {
+        QPainterPath clip;
+        clip.addPolygon(item.clip);
+        p.setClipPath(clip, Qt::IntersectClip);
+    }
+    p.setWorldTransform(item.transform, true);
+    p.translate(item.rect.topLeft());
+    p.setOpacity(p.opacity() * item.opacity);
+    const QRectF r(QPointF(), item.rect.size());
+    p.setClipRect(r, Qt::IntersectClip);
+    if (item.background.isValid()) p.fillRect(r, item.background);
+    if (!item.image.isEmpty()) {
+        auto key = item.image.section(QLatin1Char('/'), -1);
+        const auto image = QImage::fromData(book.resources.value(key));
+        if (!image.isNull()) {
+            const auto scaled = QSizeF(image.size()).scaled(r.size(), item.fit);
+            const QPointF topLeft((r.width() - scaled.width()) * item.alignment.x(),
+                                  (r.height() - scaled.height()) * item.alignment.y());
+            p.drawImage(QRectF(topLeft, scaled), image);
+        }
+    }
+    if (book.isolated && item.vectorId>0 && book.drawVector && !r.isEmpty()) {
+        // The original SVG stays in the AppContainer. Scale for the output
+        // device, preserving the native text nodes and their selection map.
+        const auto matrix=p.deviceTransform();
+        const auto w=r.width()*std::hypot(matrix.m11(),matrix.m12());
+        const auto h=r.height()*std::hypot(matrix.m21(),matrix.m22());
+        if (std::isfinite(w+h) && qMin(w,h)>0) {
+            const auto scale=qMin(1.,qMin(4096./qMax(w,h),std::sqrt((6.*1024*1024)/(w*h))));
+            const QSize size(qMax(1,int(w*scale)),qMax(1,int(h*scale)));
+            const auto pixels=book.drawVector(item.vectorId,size);
+            if (!pixels.isNull()) p.drawImage(r,pixels);
+        }
+    } else if (!book.isolated && !item.vectorArt.isEmpty()) {
+        QSvgRenderer shapes(item.vectorArt);
+        if (shapes.isValid()) shapes.render(&p, r);
+    }
+    if (!item.html.isEmpty()) text(r);
+    p.restore();
+}
+} // namespace
+
+struct MixedPageLayout::Impl {
+    struct Node {
+        QSharedPointer<PageText> text;
+        QVector<int> positions;
+        int image = -1;
+    };
+    const BookData *book = nullptr;
+    FixedPage page;
+    QTransform toContent;
+    QVector<Node> nodes;
+};
+
+MixedPageLayout::MixedPageLayout() : d(std::make_unique<Impl>()) {}
+MixedPageLayout::~MixedPageLayout() = default;
+
+bool MixedPageLayout::prepare(const BookData &book, const FixedPage &page, const QSizeF &size, QTextDocument &logical)
+{
+    // Large or ambiguous mappings fall back to normal chapter layout. Never
+    // hide searchable prose simply because its visual box was unsupported.
+    if (page.viewport.isEmpty() || page.items.isEmpty() || size.isEmpty() ||
+        page.items.size() > 2048 || logical.characterCount() > 100000) return false;
+    d->book = &book;
+    d->page = page;
+    d->toContent = mapViewport(QRectF({},page.viewport),QRectF({},size),{});
+    d->nodes.resize(page.items.size());
+    const auto compact = [](const QString &input, QVector<int> &indices) {
+        QString value;
+        for (int i = 0; i < input.size(); ++i) {
+            const auto c = input[i];
+            if (c.isSpace() || c == QChar(0x2060) || flow::directionControl(c) ||
+                c == QChar::ObjectReplacementCharacter) continue;
+            indices.append(i);
+            value.append(c);
+        }
+        return value;
+    };
+    QHash<QString,QList<int>> pictures;
+    for (auto b = logical.begin(); b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const auto frag = it.fragment();
+            if (!frag.isValid() || !frag.charFormat().isImageFormat()) continue;
+            const auto key = frag.charFormat().toImageFormat().name();
+            for (int i=0; i<frag.length(); ++i) pictures[key].append(frag.position()+i);
+        }
+    }
+    const auto plain = logical.toPlainText();
+    QVector<int> indices;
+    const auto content = compact(plain, indices);
+    QVector<int> order(page.items.size());
+    std::iota(order.begin(),order.end(),0);
+    std::stable_sort(order.begin(),order.end(),[&](int a, int b) {
+        return page.items.at(a).sourceOrder < page.items.at(b).sourceOrder;
+    });
+    int at = 0;
+    for (int i : std::as_const(order)) {
+        const auto &item = page.items.at(i);
+        auto &node = d->nodes[i];
+        if (!item.image.isEmpty() && pictures.contains(item.image) && !pictures[item.image].isEmpty())
+            node.image = pictures[item.image].takeFirst();
+        if (item.html.isEmpty()) continue;
+        node.text = QSharedPointer<PageText>::create();
+        node.text->prepare(item,&book);
+        const auto local = node.text->toPlainText();
+        QVector<int> offsets;
+        const auto value = compact(local,offsets);
+        if (value.isEmpty()) continue;
+        if (!QStringView(content).mid(at).startsWith(value)) return false;
+        // Both documents retain UTF-16 cursor positions. The visual text
+        // may have different whitespace and no synthetic joiners.
+        node.positions.fill(-1,local.size()+1);
+        for (int j = 0; j < offsets.size(); ++j) {
+            const int p = offsets.at(j), q = indices.at(at++);
+            node.positions[p] = q;
+            node.positions[p+1] = q+1;
+        }
+        int previous = indices.at(at - offsets.size());
+        for (int &pos : node.positions) {
+            if (pos < 0) pos = previous;
+            previous = pos;
+        }
+    }
+    return at == content.size();
+}
+
+void MixedPageLayout::draw(QPainter *p, const QAbstractTextDocumentLayout::PaintContext &context) const
+{
+    p->save();
+    p->setWorldTransform(d->toContent,true);
+    p->setRenderHint(QPainter::SmoothPixmapTransform);
+    const QRectF canvas({},d->page.viewport);
+    p->setClipRect(canvas,Qt::IntersectClip);
+    p->fillRect(canvas,d->page.paper);
+    for (int i = 0; i < d->page.items.size(); ++i) {
+        const auto &item = d->page.items.at(i);
+        const auto &node = d->nodes.at(i);
+        paintNode(*p,*d->book,item,[&](const QRectF &box) {
+            QAbstractTextDocumentLayout::PaintContext ctx;
+            ctx.clip = box;
+            if (!node.positions.isEmpty()) {
+                const auto &map = node.positions;
+                const auto relative = [&](int value) {
+                    return qMin(int(map.size())-1,int(std::lower_bound(map.cbegin(),map.cend(),value)-map.cbegin()));
+                };
+                for (const auto &sel : context.selections) {
+                    const int a = relative(sel.cursor.selectionStart()), b = relative(sel.cursor.selectionEnd());
+                    if (b <= a) continue;
+                    QTextCursor cursor(node.text.data());
+                    cursor.setPosition(a);
+                    cursor.setPosition(b,QTextCursor::KeepAnchor);
+                    ctx.selections.append({cursor,sel.format});
+                }
+            }
+            node.text->documentLayout()->draw(p,ctx);
+        });
+        if (node.image < 0) continue;
+        for (const auto &sel : context.selections) {
+            if (sel.cursor.selectionStart() <= node.image && sel.cursor.selectionEnd() > node.image) {
+                p->save();
+                p->setWorldTransform(item.transform,true);
+                p->fillRect(item.rect,sel.format.background());
+                p->restore();
+            }
+        }
+    }
+    p->restore();
+}
+
+int MixedPageLayout::hitTest(QPointF point) const
+{
+    const auto pos = d->toContent.inverted().map(point);
+    if (!QRectF({},d->page.viewport).contains(pos)) return -1;
+    for (int i = int(d->page.items.size())-1; i >= 0; --i) {
+        const auto &node = d->nodes.at(i);
+        const auto &item = d->page.items.at(i);
+        if (!item.clip.isEmpty() && !item.clip.containsPoint(pos,Qt::OddEvenFill)) continue;
+        const auto mapped = item.transform.inverted().map(pos);
+        if (!item.rect.contains(mapped)) continue;
+        const auto local = mapped-item.rect.topLeft();
+        if (!node.positions.isEmpty() && local.y() <= node.text->size().height()) {
+            const int at = node.text->documentLayout()->hitTest(local,Qt::FuzzyHit);
+            if (at >= 0) return node.positions.value(at,node.positions.last());
+        }
+        if (node.image >= 0) return node.image + int(local.x() > item.rect.width()*.5);
+    }
+    return -1;
+}
+
 QByteArray printFixedPages(const BookData &book)
 {
     if (book.fixedPages.isEmpty()) return {};
@@ -453,43 +652,16 @@ QByteArray printFixedPages(const BookData &book)
             } else if (!writer.newPage()) return {};
             p.fillRect(QRectF({}, page.viewport), page.paper);
             for (const auto &item : page.items) {
-                p.save();
-                if (!item.clip.isEmpty()) {
-                    QPainterPath clip;
-                    clip.addPolygon(item.clip);
-                    p.setClipPath(clip, Qt::IntersectClip);
-                }
-                p.setWorldTransform(item.transform, true);
-                p.translate(item.rect.topLeft());
-                p.setOpacity(item.opacity);
-                const QRectF r(QPointF(), item.rect.size());
-                p.setClipRect(r, Qt::IntersectClip);
-                if (item.background.isValid()) p.fillRect(r, item.background);
-                if (!item.image.isEmpty()) {
-                    auto key = item.image.section(QLatin1Char('/'), -1);
-                    const auto image = QImage::fromData(book.resources.value(key));
-                    if (!image.isNull()) {
-                        const auto scaled = QSizeF(image.size()).scaled(r.size(), item.fit);
-                        const QPointF topLeft((r.width() - scaled.width()) * item.alignment.x(),
-                                              (r.height() - scaled.height()) * item.alignment.y());
-                        p.drawImage(QRectF(topLeft, scaled), image);
-                    }
-                }
-                if (!item.vectorArt.isEmpty()) {
-                    QSvgRenderer shapes(item.vectorArt);
-                    if (shapes.isValid()) shapes.render(&p, r);
-                }
-                if (!item.html.isEmpty()) {
+                paintNode(p, book, item, [&](const QRectF &r) {
                     PageText text;
                     text.documentLayout()->setPaintDevice(&writer);
                     text.prepare(item, &book);
                     text.drawContents(&p, r);
-                }
-                p.restore();
+                });
             }
         }
         p.end();
     }
-    return data;
+    return groupFixedPageText(data);
 }
 } // namespace mread

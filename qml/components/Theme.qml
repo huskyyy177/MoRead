@@ -2,6 +2,7 @@ pragma Singleton
 import QtQuick
 
 QtObject {
+    readonly property bool english: library.preferences.uiLanguage === "en"
     // Core palette — warm editorial paper & forest ink.
     readonly property color bg: "#F4F0E7"
     readonly property color bgDeep: "#ECE6DA"
@@ -30,7 +31,7 @@ QtObject {
             if (available.indexOf(name) >= 0) return name
         return Qt.application.font.family
     }
-    readonly property string displayFont: "STSong"
+    readonly property string displayFont: english ? "Georgia" : "STSong"
     readonly property string serifFont: "Georgia"
 
     function formatTime(ms) {
@@ -43,14 +44,16 @@ QtObject {
         var d = new Date(ms)
         var now = new Date()
         var hh = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0")
-        if (d.toDateString() === now.toDateString()) return "今天 " + hh
+        if (d.toDateString() === now.toDateString()) return qsTranslate("MoRead", "今天 ") + hh
         var y = new Date(now.getTime() - 86400000)
-        if (d.toDateString() === y.toDateString()) return "昨天 " + hh
+        if (d.toDateString() === y.toDateString()) return qsTranslate("MoRead", "昨天 ") + hh
+        if (english) return d.toLocaleDateString(Qt.locale("en_US"), "MMM d") + " " + hh
         return (d.getMonth() + 1) + " 月 " + d.getDate() + " 日 " + hh
     }
 
     function wordCountText(n) {
         if (!n || n <= 0) return ""
+        if (english) return n.toLocaleString(Qt.locale("en_US"), "f", 0) + " characters"
         if (n >= 10000) return (n / 10000).toFixed(1) + " 万字"
         if (n >= 1000) return (n / 1000).toFixed(1) + " 千字"
         return n + " 字"

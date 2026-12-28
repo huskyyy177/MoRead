@@ -1,4 +1,5 @@
 #include "CoverFactory.h"
+#include "ReadChannel.h"
 
 #include <QBuffer>
 #include <QDir>
@@ -307,6 +308,30 @@ QByteArray CoverFactory::encodeJpeg(const QImage &image, int quality)
     return out;
 }
 
+static bool writePixels(QImage img,const QString &outPath,int maxDimension);
+
+bool CoverFactory::importCover(const QString &source,const QString &outPath,int maxDimension)
+{
+    const QFileInfo input(source);
+    const QFileInfo output(outPath);
+    if (!input.isFile() || input.isSymLink() || input.size()<=0 || input.size()>(64LL<<20) ||
+        input==output || output.isSymLink() || maxDimension<1 || maxDimension>2048) return false;
+#ifdef MOREAD_READER_SANDBOX
+    using namespace Qt::StringLiterals;
+    ReadChannel worker;
+    const auto info=worker.start(input.absoluteFilePath(),{{u"cmd"_s,u"decodeCover"_s},{u"edge"_s,maxDimension}});
+    const QSize size(info.value(u"w"_s).toInt(),info.value(u"h"_s).toInt());
+    if (size.isEmpty() || size.width()>maxDimension || size.height()>maxDimension) return false;
+    const auto image=worker.image({{u"cmd"_s,u"coverPixels"_s}},size);
+    return writePixels(image,outPath,maxDimension);
+#else
+    QFile file(source);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto bytes=file.read((64LL<<20)+1);
+    return bytes.size()==input.size() && writeCoverFile(bytes,outPath,maxDimension);
+#endif
+}
+
 bool CoverFactory::writeCoverFile(const QByteArray &rawImage, const QString &outPath, int maxDimension)
 {
     QBuffer input;
@@ -315,7 +340,11 @@ bool CoverFactory::writeCoverFile(const QByteArray &rawImage, const QString &out
         return false;
     QImageReader reader(&input);
     reader.setAutoTransform(true);
-    QImage img = reader.read();
+    return writePixels(reader.read(),outPath,maxDimension);
+}
+
+static bool writePixels(QImage img,const QString &outPath,int maxDimension)
+{
     if (img.isNull())
         return false;
     if (qMax(img.width(), img.height()) > maxDimension)

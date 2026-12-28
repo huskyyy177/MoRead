@@ -1,6 +1,14 @@
+#include "core/OcrService.h"
+#include "core/PdfSignature.h"
+#include "core/PdfTrust.h"
+#include "core/PdfTimestampProtocol.h"
 #include "ReaderWindowFixture.h"
 #include "core/PdfWorkspace.h"
 #include "core/PdfStudio.h"
+#include "core/PdfOrganizer.h"
+#include "core/PdfProtocol.h"
+#include "core/PdfSandbox.h"
+#include "core/ReadChannel.h"
 
 #include <QPdfDocument>
 #include <QPdfDocumentRenderOptions>
@@ -73,6 +81,31 @@ class PdfTests : public ReaderWindowFixture
         return result;
     }
 private slots:
+    void recipientProbeDeclinesOrdinaryPaperAndExtraction()
+    {
+        if (!QFileInfo::exists(QCoreApplication::applicationDirPath()+QStringLiteral("/document/runtime/recipient_reader.py")))
+            QSKIP("Requires the page-only Windows document runtime");
+        mread::ReadChannel screen;
+        const auto metadata=screen.startRecipient(path);
+        QVERIFY(metadata.isEmpty());
+        QVERIFY(screen.healthy());
+        const auto text=screen.call({{QStringLiteral("cmd"),QStringLiteral("text")},{QStringLiteral("page"),0}});
+        QVERIFY(text.isEmpty());
+        QVERIFY(screen.healthy());
+        // An unrelated file cannot be granted as a recipient credential.
+        PdfReadSession rejected;
+        QVERIFY(!rejected.openRecipient(path,dir.filePath(QStringLiteral("paper.png")),{},{}));
+        QVERIFY(!rejected.available() && !rejected.recipientOnly() && !rejected.indexable());
+        QCOMPARE(rejected.pageCount(),0);
+    }
+    void isolatedReportRejectsOrdinaryField()
+    {
+        if (!mread::PdfSignature::available()) QSKIP("Requires the native Windows PDF reader");
+        // Object 7 is an ordinary text field. This must stop before any certificate processing.
+        const auto result = mread::PdfSignature::inspect(path, {}, -1, 7);
+        QVERIFY(!result.value(QStringLiteral("verified"), true).toBool());
+        QCOMPARE(result.value(QStringLiteral("detail")).toString(), QStringLiteral("对象不是签名字段"));
+    }
     void initTestCase()
     {
         startWindow(false);
@@ -98,10 +131,13 @@ private slots:
 
     void interopStampThreadAndForms()
     {
-        PdfWorkspace original, saved;
+        PdfReadSession original, saved;
         QString error;
         const auto source = QStringLiteral(MOREAD_SOURCE_DIR "/tests/data/interoperability.pdf");
-        QVERIFY2(original.open(source, {}, QStringLiteral("review"), &error), qPrintable(error));
+        QCOMPARE(original.load(source, QStringLiteral("review")), QPdfDocument::Error::None);
+#ifdef MOREAD_READER_SANDBOX
+        QVERIFY(original.isolated());
+#endif
         QVERIFY(original.scan(0));
         QCOMPARE(original.properties().value(QStringLiteral("unreadable")).toInt(), 0);
         QCOMPARE(original.annotations().size(), 6);
@@ -134,7 +170,7 @@ private slots:
         note.note = QStringLiteral("旁注");
         const auto path = qEnvironmentVariable("MOREAD_REVIEW_OUT", dir.filePath(QStringLiteral("peer.pdf")));
         QVERIFY2(original.writeCopy(path, {note}, &error), qPrintable(error));
-        QVERIFY2(saved.open(path, {}, QStringLiteral("review"), &error, {note.id}), qPrintable(error));
+        QCOMPARE(saved.load(path, QStringLiteral("review"), {note.id}), QPdfDocument::Error::None);
         QVERIFY(saved.scan(0));
         QCOMPARE(saved.annotations(), entries);
         QCOMPARE(saved.associatedObjects(), original.associatedObjects());
@@ -150,6 +186,330 @@ private slots:
     }
 
 #ifdef MOREAD_HAS_PDF_STUDIO
+    void sandboxWallClockLimit()
+    {
+        PdfSandbox sandbox;
+        QProcess process;
+        QString error;
+        QVERIFY2(sandbox.start(process, &error, PdfSandbox::Studio, 1), qPrintable(error));
+        // Keep stdin open. A worker waiting for its first command uses
+        // essentially no CPU, but must still hit its wall clock deadline.
+        QVERIFY(process.waitForFinished(4000));
+        QCOMPARE(process.exitCode(), PdfSandbox::deadlineExit);
+    }
+
+    void pdfSandboxHandshake()
+    {
+        PdfSandbox sandbox;
+        QProcess process;
+        QString error;
+        QVERIFY2(sandbox.start(process, &error), qPrintable(error));
+        // A path instead of a broker-issued handle must end the channel
+        // before a document is opened. No application environment is passed.
+        QVERIFY(!process.processEnvironment().contains(QStringLiteral("MOREAD_DATA_DIR")));
+        process.write("{\"id\":1,\"cmd\":\"open\",\"source\":\"test.pdf\"}\n");
+        process.closeWriteChannel();
+        QVERIFY(process.waitForFinished(5000));
+        QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+                 qPrintable(QString::number(quint32(process.exitCode()), 16) + QString::fromLocal8Bit(process.readAllStandardError())));
+        QVERIFY(process.readAllStandardOutput().isEmpty());
+    }
+
+    void restrictedPdfSession()
+    {
+        using namespace mread::pdfipc;
+        using namespace Qt::StringLiterals;
+        QVERIFY(plane({{u"w"_s,2},{u"h"_s,1},{u"data"_s,u"AAAAAAAAAAA="_s}}));
+        QVERIFY(!plane({{u"w"_s,1801},{u"h"_s,1},{u"data"_s,u"AAAA"_s}}));
+        QVERIFY(!plane({{u"w"_s,2},{u"h"_s,1},{u"data"_s,u"AAAA"_s}}));
+        QVERIFY(!plane({{u"w"_s,1},{u"h"_s,1},{u"data"_s,u"AAAAAAAA"_s},{u"url"_s,path}}));
+        QJsonObject start{{QStringLiteral("cmd"), QStringLiteral("open")}, {QStringLiteral("id"), 1},
+                          {QStringLiteral("input"), 1234}, {QStringLiteral("page"), 0},
+                          {QStringLiteral("password"), QString()}, {QStringLiteral("trusted"), false}};
+        QVERIFY(request(start));
+        start.insert(QStringLiteral("source"), path);
+        QVERIFY(!request(start));
+        QVERIFY(!request({{QStringLiteral("cmd"), QStringLiteral("save")}, {QStringLiteral("id"), 2},
+                          {QStringLiteral("path"), path}}));
+        QVERIFY(!request({{QStringLiteral("cmd"), QStringLiteral("click")}, {QStringLiteral("id"), 2},
+                          {QStringLiteral("x"), 9.0}, {QStringLiteral("y"), 0}}));
+        PdfStudio editor;
+        editor.start(path, {}, 1, 0, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(), 10000);
+        QVERIFY2(editor.active() && !editor.state().isEmpty(), qPrintable(editor.message()));
+        const auto image = dir.filePath(QStringLiteral("素材.png"));
+        QImage picture(40, 30, QImage::Format_RGB32);
+        picture.fill(Qt::darkGreen);
+        QVERIFY(picture.save(image));
+        const auto before = editor.state().value(QStringLiteral("objects")).toList().size();
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("edit")}, {QStringLiteral("action"), QStringLiteral("addImage")},
+                     {QStringLiteral("file"), image}});
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(editor.state().value(QStringLiteral("objects")).toList().size() == before + 1,
+                 qPrintable(editor.message()));
+        QVERIFY(QFile::remove(image));
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("undo")}});
+        QTRY_VERIFY(!editor.busy());
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("redo")}});
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(editor.state().value(QStringLiteral("objects")).toList().size(), before + 1);
+    }
+
+    void styledWordGapsAndIndependentFooter()
+    {
+        using namespace Qt::StringLiterals;
+        const auto source=dir.filePath(u"ledger.pdf"_s);
+        const QByteArray column="BT /A 12 Tf 18 114 Td (East) Tj ET\n"
+                                "0 0.3 0.4 rg BT /B 13 Tf 55 114 Td (pier) Tj ET\n"
+                                "0 0 0 rg BT /A 12 Tf 18 22 Td (Log) Tj ET\n";
+        const QByteArray footer="BT /A 9 Tf 25 5 Td (Page footer) Tj ET\n";
+        const auto stream=[](const QByteArray &body) {
+            return "<< /Length "+QByteArray::number(body.size())+" >>\nstream\n"+body+"endstream";
+        };
+        const QByteArray page="<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 144] "
+           "/Resources << /Font << /A 6 0 R /B 7 0 R >> >> /Contents ";
+        const QList<QByteArray> objects{
+            "<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+            page+"8 0 R >>",page+"9 0 R >>",page+"10 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>",
+            stream(column),stream(footer),stream("0.7 g 219 56 14 35 re f\n")};
+        QByteArray data("%PDF-1.6\n"),xref("xref\n0 11\n0000000000 65535 f \n");
+        int i=0;
+        for (const auto &item:objects) {
+            xref+=QByteArray::number(data.size()).rightJustified(10,'0')+" 00000 n \n";
+            data+=QByteArray::number(++i)+" 0 obj\n"+item+"\nendobj\n";
+        }
+        data+=xref+"trailer\n<< /Size 11 /Root 1 0 R >>\nstartxref\n"+QByteArray::number(data.size())+"\n%%EOF\n";
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(data),data.size());
+        file.close();
+        PdfStudio editor;
+        editor.start(source,{},3,0,false);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(),10000);
+        const auto rows=[&]{return editor.state()[u"objects"_s].toList();};
+        QVERIFY2(rows().size()==3,qPrintable(editor.message()));
+        editor.send({{u"cmd"_s,u"edit"_s},{u"action"_s,u"paragraph"_s},{u"index"_s,0},
+                     {u"lines"_s,2},{u"width"_s,175},{u"leading"_s,125},{u"preserveRuns"_s,true},
+                     {u"align"_s,2},{u"text"_s,u"North\nbreakwater"_s}});
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(),10000);
+        QVERIFY2(editor.message().isEmpty(),qPrintable(editor.message()));
+        QCOMPARE(rows().first().toMap().value(u"text"_s).toString(),u"North"_s);
+        QCOMPARE(rows().at(1).toMap().value(u"text"_s).toString(),u"breakwater"_s);
+        QVERIFY(rows().at(1).toMap().value(u"font"_s).toString().contains(u"Courier"));
+        QVERIFY(rows().at(1).toMap().value(u"color"_s)!=rows().first().toMap().value(u"color"_s));
+        editor.send({{u"cmd"_s,u"edit"_s},{u"action"_s,u"paragraph"_s},{u"index"_s,2},
+                     {u"lines"_s,1},{u"width"_s,151},{u"leading"_s,175},{u"extraPages"_s,2},
+                     {u"pageMargin"_s,18},{u"continueNext"_s,true},
+                     {u"text"_s,u"Log\nMon\nTue\nWed\nThu\nFri\nSat\nSun\nSummary"_s}});
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(),10000);
+        QVERIFY2(editor.message().isEmpty(),qPrintable(editor.message()));
+        const auto copy=dir.filePath(u"weekly-log.pdf"_s);
+        QSignalSpy saved(&editor,&PdfStudio::saved);
+        editor.save(copy);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(),15000);
+        QVERIFY2(saved.size()==1,qPrintable(editor.message()));
+        QPdfDocument result;
+        QCOMPARE(result.load(copy),QPdfDocument::Error::None);
+        QVERIFY(result.getAllText(1).text().contains(u"Page footer"));
+        QVERIFY(result.getAllText(1).text().contains(u"Wed"));
+        QVERIFY(result.getAllText(2).text().contains(u"Summary"));
+        const auto drawing=result.render(2,{240,144});
+        QVERIFY(drawing.pixelColor(225,68).red()<210);
+    }
+
+    void fourPageStyledContinuation()
+    {
+        using namespace Qt::StringLiterals;
+        const auto source=dir.filePath(u"tide-sheets.pdf"_s);
+        const QByteArray stream="BT /F1 14 Tf 20 18 Td (Bay) Tj ET\n"
+                                "0.8 0.2 0 rg BT /F2 16 Tf 50 18 Td (charts) Tj ET\n";
+        const QByteArray page="<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 178] "
+            "/Resources << /Font << /F1 7 0 R /F2 8 0 R >> >> ";
+        const QList<QByteArray> objects{
+            "<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>",
+            page+"/Contents 9 0 R >>",page+">>",page+">>",page+">>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>",
+            "<< /Length "+QByteArray::number(stream.size())+" >>\nstream\n"+stream+"endstream"};
+        QByteArray data("%PDF-1.7\n"),xref("xref\n0 10\n0000000000 65535 f \n");
+        int i=0;
+        for (const auto &item:objects) {
+            xref+=QByteArray::number(data.size()).rightJustified(10,'0')+" 00000 n \n";
+            data+=QByteArray::number(++i)+" 0 obj\n"+item+"\nendobj\n";
+        }
+        data+=xref+"trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n"+QByteArray::number(data.size())+"\n%%EOF\n";
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(data),data.size());
+        file.close();
+        PdfStudio editor;
+        editor.start(source,{},4,0,false);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(),10000);
+        const auto rows=[&]{return editor.state()[u"objects"_s].toList();};
+        QVERIFY2(rows().size()==2,qPrintable(editor.message()));
+        const auto blue=rows().first().toMap(), amber=rows().last().toMap();
+        QVERIFY(blue.value(u"color"_s)!=amber.value(u"color"_s));
+        QStringList labels;
+        for (int index=1;index<=14;++index) labels<<u"WindAtlas%1"_s.arg(index,4,10,QChar(u'0'));
+        const QVariantMap args{{u"cmd"_s,u"edit"_s},{u"action"_s,u"paragraph"_s},{u"index"_s,0},
+                            {u"lines"_s,2},{u"width"_s,160},{u"leading"_s,130},{u"preserveRuns"_s,true},
+                            {u"extraPages"_s,3},{u"pageMargin"_s,24},{u"continueNext"_s,true},
+                            {u"text"_s,u"TIDE\n"_s+labels.join(u' ')}};
+        editor.send(args);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(),15000);
+        QVERIFY2(editor.message().isEmpty(),qPrintable(editor.message()));
+        QCOMPARE(rows().first().toMap().value(u"text"_s).toString(),u"TIDE"_s);
+        QCOMPARE(rows().first().toMap().value(u"font"_s),blue.value(u"font"_s));
+        editor.send({{u"cmd"_s,u"page"_s},{u"page"_s,3}});
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(!rows().isEmpty(),qPrintable(editor.message()));
+        const auto end=rows().last().toMap();
+        QCOMPARE(end.value(u"text"_s).toString(),labels.last());
+        for (const auto &k:{u"font"_s,u"size"_s,u"color"_s}) QCOMPARE(end.value(k),amber.value(k));
+        const auto copy=dir.filePath(u"tides-edited.pdf"_s);
+        QSignalSpy saved(&editor,&PdfStudio::saved);
+        editor.save(copy);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(),15000);
+        QVERIFY2(saved.size()==1,qPrintable(editor.message()));
+        QPdfDocument result;
+        QCOMPARE(result.load(copy),QPdfDocument::Error::None);
+        QCOMPARE(result.pageCount(),4);
+        QString text;
+        for (int j=0;j<4;++j) text+=result.getAllText(j).text();
+        for (const auto &label:labels) QCOMPARE(text.count(label),1);
+        QVERIFY(!text.contains(u"charts"));
+    }
+
+    void mixedFontAndPageContinuation()
+    {
+        using namespace Qt::StringLiterals;
+        const auto faces=QDir(qEnvironmentVariable("WINDIR")).filePath(u"Fonts/arial.ttf"_s);
+        if (!QFileInfo::exists(faces)) QSKIP("Needs an editable TrueType font");
+        const auto source=dir.filePath(u"two-pages.pdf"_s);
+        const QByteArray body="BT /F1 14 Tf 24 26 Td (West) Tj ET\nBT /F2 14 Tf 58 26 Td (shore) Tj ET\n";
+        const QByteArray other="BT /F1 12 Tf 30 82 Td (Do not overwrite.) Tj ET\n";
+        const auto page=[](int n) {
+            return "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents "
+                   +QByteArray::number(n)+" 0 R >>";
+        };
+        const auto stream=[](const QByteArray &v) {
+            return "<< /Length "+QByteArray::number(v.size())+" >>\nstream\n"+v+"endstream";
+        };
+        const QList<QByteArray> objects{
+            "<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            page(7),page(8),"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>",stream(body),stream(other)};
+        QByteArray data("%PDF-1.6\n"),xref("xref\n0 9\n0000000000 65535 f \n");
+        int i=0;
+        for (const auto &item:objects) {
+            xref+=QByteArray::number(data.size()).rightJustified(10,'0')+" 00000 n \n";
+            data+=QByteArray::number(++i)+" 0 obj\n"+item+"\nendobj\n";
+        }
+        data+=xref+"trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n"+QByteArray::number(data.size())+"\n%%EOF\n";
+        QFile file(source);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(data),data.size());
+        file.close();
+        PdfStudio editor;
+        editor.start(source,{},2,0,false);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(),10000);
+        const auto rows=[&]{return editor.state()[u"objects"_s].toList();};
+        QVERIFY2(rows().size()==2,qPrintable(editor.message()));
+        QVariantMap args{{u"cmd"_s,u"edit"_s},{u"action"_s,u"paragraph"_s},{u"index"_s,0},
+                         {u"lines"_s,2},{u"width"_s,238},{u"leading"_s,140},{u"size"_s,15},
+                         {u"indent"_s,12},{u"align"_s,1},{u"continueNext"_s,true},
+                         {u"text"_s,u"Estuary Δ\nSecond line\nThird line"_s}};
+        editor.send(args);
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(editor.message().contains(u"多种字体"),qPrintable(editor.message()));
+        QVERIFY(!editor.state()[u"changed"_s].toBool());
+        args[u"fontFile"_s]=faces;
+        args[u"align"_s]=0;
+        args[u"text"_s]=u"First\nSecond\nThird\nFourth\nFifth\nSixth line"_s;
+        editor.send(args);
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(editor.message().contains(u"占用接排区域"),qPrintable(editor.message()));
+        QCOMPARE(rows().size(),2);
+        args[u"text"_s]=u"Estuary Δ\nSecond line\nThird line"_s;
+        args[u"align"_s]=1;
+        editor.send(args);
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(editor.message().isEmpty(),qPrintable(editor.message()));
+        QVERIFY(rows().size()>=1);
+        const auto r=rows().first().toMap();
+        QCOMPARE(r[u"text"_s].toString().replace(QChar(0xa0),u' '),u"Estuary Δ"_s);
+        QVERIFY(std::abs((r[u"x"_s].toDouble()+r[u"w"_s].toDouble()*.5)*300-149)<2);
+        editor.send({{u"cmd"_s,u"page"_s},{u"page"_s,1}});
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(rows().last().toMap()[u"text"_s].toString().replace(QChar(0xa0),u' ')==u"Third line",qPrintable(editor.message()));
+        editor.send({{u"cmd"_s,u"undo"_s}});
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(rows().first().toMap()[u"text"_s].toString(),u"West"_s);
+        editor.send({{u"cmd"_s,u"redo"_s}});
+        QTRY_VERIFY(!editor.busy());
+        const auto copy=dir.filePath(u"continued.pdf"_s);
+        QSignalSpy saved(&editor,&PdfStudio::saved);
+        editor.save(copy);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(),10000);
+        QVERIFY2(saved.size()==1,qPrintable(editor.message()));
+        QPdfDocument result;
+        QCOMPARE(result.load(copy),QPdfDocument::Error::None);
+        QCOMPARE(result.pageCount(),2);
+        QVERIFY(result.getAllText(0).text().replace(QChar(0xa0),u' ').contains(u"Estuary Δ"));
+        const auto p2=result.getAllText(1).text().replace(QChar(0xa0),u' ');
+        QVERIFY(p2.contains(u"Third line") && p2.contains(u"Do not overwrite."));
+    }
+
+    void paragraphReflowAndRollback()
+    {
+        PdfStudio editor;
+        editor.start(path, {}, 1, 0, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(), 10000);
+        auto rows = [&] { return editor.state()[QStringLiteral("objects")].toList(); };
+        const int count = int(rows().size());
+        QVERIFY2(count >= 2, qPrintable(editor.message()));
+        QVariantMap request{{QStringLiteral("cmd"),QStringLiteral("edit")},
+                            {QStringLiteral("action"),QStringLiteral("paragraph")},
+                            {QStringLiteral("index"),0},{QStringLiteral("lines"),1},
+                            {QStringLiteral("width"),250},{QStringLiteral("leading"),120},
+                            {QStringLiteral("text"),QStringLiteral("First line\nSecond line\nThird line")}};
+        editor.send(request);
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(editor.message().contains(QStringLiteral("重叠")), qPrintable(editor.message()));
+        QVERIFY(!editor.state()[QStringLiteral("canUndo")].toBool());
+        request[QStringLiteral("width")] = 95;
+        request[QStringLiteral("text")] = QStringLiteral("Coastal birds and trees");
+        editor.send(request);
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(rows().size() == count + 1, qPrintable(editor.message()));
+        QCOMPARE(rows().at(0).toMap().value(QStringLiteral("text")).toString(), QStringLiteral("Coastal birds"));
+        QCOMPARE(rows().at(1).toMap().value(QStringLiteral("text")).toString(), QStringLiteral("and trees"));
+        request[QStringLiteral("lines")] = 2;
+        request[QStringLiteral("width")] = 210;
+        request[QStringLiteral("text")] = QStringLiteral("Wetland survey");
+        editor.send(request);
+        QTRY_VERIFY(!editor.busy());
+        QVERIFY2(rows().size() == count, qPrintable(editor.message()));
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("undo")}});
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(rows().size(), count + 1);
+        editor.send({{QStringLiteral("cmd"), QStringLiteral("redo")}});
+        QTRY_VERIFY(!editor.busy());
+        QCOMPARE(rows().size(), count);
+        QSignalSpy saved(&editor, &PdfStudio::saved);
+        const auto copy = dir.filePath(QStringLiteral("reflowed.pdf"));
+        editor.save(copy);
+        QTRY_VERIFY_WITH_TIMEOUT(!editor.busy(), 10000);
+        QVERIFY2(saved.size() == 1, qPrintable(editor.message()));
+        QPdfDocument doc;
+        QCOMPARE(doc.load(copy), QPdfDocument::Error::None);
+        const auto text = doc.getAllText(0).text();
+        QVERIFY(text.contains(QStringLiteral("Wetland survey")));
+        QVERIFY(!text.contains(QStringLiteral("Coastal")) && !text.contains(QStringLiteral("Open PDF")));
+    }
+
     void editorHistoryAndOriginalAppearances()
     {
         const auto file = QStringLiteral(MOREAD_SOURCE_DIR "/tests/data/interoperability.pdf");
@@ -241,6 +601,358 @@ private slots:
     }
 #endif
 
+    void structuredOcrFromReader()
+    {
+        if (!library->ocrService()->available()) QSKIP("OCR not installed");
+        WordLayer page;
+        page.text = QStringLiteral("Reviewed sample");
+        page.spans = {{0,15,QRectF(.1,.1,.6,.2)}};
+        page.corrected = true;
+        const auto id = QStringLiteral("paper");
+        QVERIFY(LibraryStore::storeOcr(id,LibraryStore::ocrRevision(path),0,page));
+        window->resize(1260,760);
+        open(id);
+        QTRY_COMPARE(reader->ocrCount(),1);
+        click(QStringLiteral("ocrButton"));
+        QTRY_VERIFY(visual(QStringLiteral("ocrStructuredCopy")));
+        const auto target = dir.filePath(QStringLiteral("论文 导出.html"));
+        QSignalSpy created(library.get(), &LibraryModel::fileCreated);
+        QVERIFY(reader->exportStructuredOcr(QUrl::fromLocalFile(target).toString()));
+        QVERIFY(reader->exportingOcr());
+        QVERIFY(!reader->exportStructuredOcr(target));
+        QTRY_VERIFY(!reader->exportingOcr());
+        QCOMPARE(created.size(),1);
+        QCOMPARE(created.first().last().toString(),target);
+        QFile output(target);
+        QVERIFY(output.open(QFile::ReadOnly));
+        QVERIFY(output.readAll().contains("Reviewed sample"));
+        key(Qt::Key_Escape);
+        QVERIFY(LibraryStore::clearOcr(id));
+    }
+
+    void archiveTrustFromReader()
+    {
+        auto *trust = qobject_cast<PdfTrust *>(reader->pdfTrust());
+        QVERIFY(trust);
+        if (!trust->available()) QSKIP("Optional document runtime unavailable");
+        window->resize(1160, 770);
+        open(QStringLiteral("paper"));
+        QTRY_VERIFY(reader->pdfInfo().value(QStringLiteral("available")).toBool());
+        click(QStringLiteral("pdfToolsButton"));
+        click(QStringLiteral("pdfSection_4"));
+        click(QStringLiteral("openPdfTrust"));
+        click(QStringLiteral("runPdfTrust"));
+        QVERIFY(!trust->verify({})); // Only one pending command.
+        QTRY_VERIFY_WITH_TIMEOUT(!trust->busy(), 25000);
+        const auto report = trust->report();
+        QVERIFY2(!report.isEmpty(), qPrintable(trust->message()));
+        QCOMPARE(report.value(QStringLiteral("outcome")).toString(), QStringLiteral("UNSIGNED"));
+        QCOMPARE(report.value(QStringLiteral("revisions")).toInt(), 1);
+        QVERIFY(!report.value(QStringLiteral("lta")).toBool());
+        QVERIFY(visual(QStringLiteral("trustConclusion")));
+        const auto output = dir.filePath(QStringLiteral("归档检查.json"));
+        QVERIFY(trust->saveReport(QUrl::fromLocalFile(output).toString()));
+        QFile json(output);
+        QVERIFY(json.open(QFile::ReadOnly));
+        const auto data = QJsonDocument::fromJson(json.readAll()).object();
+        QCOMPARE(data.value(QStringLiteral("file")).toString(), QFileInfo(path).fileName());
+        QVERIFY(data.value(QStringLiteral("offline")).toBool());
+        QVERIFY(!data.contains(QStringLiteral("signRoots")));
+        QVERIFY(!data.contains(QStringLiteral("timeRoots")));
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!visual(QStringLiteral("runPdfTrust")));
+        click(QStringLiteral("openPdfTrust"));
+        click(QStringLiteral("trustRenewal"));
+        QTRY_VERIFY(visual(QStringLiteral("trustEndpoint")));
+        const auto tsa = QStringLiteral("https://tsa.invalid/");
+        QVERIFY(visual(QStringLiteral("trustEndpoint"))->setProperty("text", tsa));
+        QVERIFY(!trust->renew(path, tsa, {}, {})); // Original must never be the target.
+        QVERIFY(!trust->busy());
+        QVERIFY(!trust->message().isEmpty());
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!visual(QStringLiteral("trustEndpoint")));
+    }
+
+    void offlineOcspRefusalFromPanel()
+    {
+        auto *trust = qobject_cast<PdfTrust *>(reader->pdfTrust());
+        if (!trust || !trust->available()) QSKIP("Optional document runtime unavailable");
+        // A protocol status alone cannot supply evidence. The worker must
+        // reject this before attempting to validate any signed content.
+        QFile response(dir.filePath(QStringLiteral("try-later.ocsp")));
+        QVERIFY(response.open(QIODevice::WriteOnly));
+        QCOMPARE(response.write(QByteArray::fromHex("30030a0103")), 5);
+        response.close();
+        open(QStringLiteral("paper"));
+        click(QStringLiteral("pdfToolsButton"));
+        click(QStringLiteral("pdfSection_4"));
+        click(QStringLiteral("openPdfTrust"));
+        auto *popup = window->findChild<QObject *>(QStringLiteral("pdfTrustPanel"));
+        QVERIFY(popup && !popup->property("renewal").toBool());
+        QVERIFY(!visual(QStringLiteral("trustEndpoint")));
+        auto files = qml->newArray(1);
+        files.setProperty(0, QUrl::fromLocalFile(response.fileName()).toString());
+        QVERIFY(popup->setProperty("ocsps", QVariant::fromValue(files)));
+        QQmlExpression hint(qml->rootContext(),popup,QStringLiteral("reason('REVOCATION_OUT_OF_BOUNDS_NO_POE')"));
+        QVERIFY(hint.evaluate().toString().contains(QStringLiteral("OCSP")));
+        QQmlExpression result(qml->rootContext(),popup,QStringLiteral("describe('SUPPLEMENTED')"));
+        QVERIFY(result.evaluate().toString().contains(QStringLiteral("外部材料")));
+        click(QStringLiteral("runPdfTrust"));
+        QTRY_VERIFY_WITH_TIMEOUT(!trust->busy(), 25000);
+        QVERIFY2(trust->message().contains(QStringLiteral("OCSP")), qPrintable(trust->message()));
+        QVERIFY(trust->report().isEmpty());
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!visual(QStringLiteral("runPdfTrust")));
+    }
+
+    void archiveMaterialAndCancellation()
+    {
+        auto *trust = qobject_cast<PdfTrust *>(reader->pdfTrust());
+        QVERIFY(trust);
+        if (!trust->available()) QSKIP("Optional document runtime unavailable");
+        open(QStringLiteral("paper"));
+        click(QStringLiteral("pdfToolsButton"));
+        click(QStringLiteral("pdfSection_4"));
+        click(QStringLiteral("openPdfTrust"));
+        click(QStringLiteral("trustRenewal"));
+        QTRY_VERIFY(visual(QStringLiteral("trustEndpoint")));
+        const auto target = dir.filePath(QStringLiteral("unchanged.pdf"));
+        QFile old(target);
+        QVERIFY(old.open(QFile::WriteOnly));
+        old.write("Existing output");
+        old.close();
+        QFile invalid(dir.filePath(QStringLiteral("not-a-ca.pem")));
+        QVERIFY(invalid.open(QFile::WriteOnly));
+        invalid.write("-----BEGIN OTHER-----\nAQID\n-----END OTHER-----\n");
+        invalid.close();
+        // An unrecognised PEM label is rejected before the certificate
+        // loader or network can be used, even on a renewal request.
+        QVERIFY(trust->renew(target, QStringLiteral("https://tsa.invalid/"), invalid.fileName(), {}));
+        QTRY_VERIFY_WITH_TIMEOUT(!trust->busy(), 20000);
+        QVERIFY2(trust->message().contains(QStringLiteral("Unexpected PEM type")), qPrintable(trust->message()));
+        QVERIFY(trust->report().isEmpty());
+        QVERIFY(trust->verify({}));
+        trust->cancel();
+        QTRY_VERIFY_WITH_TIMEOUT(!trust->busy(), 10000);
+        QVERIFY(trust->report().isEmpty());
+        QVERIFY(old.open(QFile::ReadOnly));
+        QCOMPARE(old.readAll(), "Existing output");
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!visual(QStringLiteral("trustEndpoint")));
+        QVERIFY(trust->message().isEmpty());
+    }
+
+    void timestampWireStructures()
+    {
+        // Inert ASN.1 fixtures only. No signing or validation of a document.
+        QByteArray arbitrary(48, 'A'), nonce(16, 'N');
+        const auto query = pades::request(arbitrary + nonce);
+        const auto issuer = QByteArray::fromHex("300e310c300a06035504030c03434131");
+        const auto ess = pades::certReference(arbitrary, issuer, QByteArray::fromHex("0180"));
+        QVERIFY(!query.isEmpty() && !ess.isEmpty());
+        QVERIFY(pades::request(arbitrary).isEmpty());
+        QVERIFY(pades::request(arbitrary + QByteArray(16, char(255))).isEmpty());
+        const auto runtime = QCoreApplication::applicationDirPath() + QStringLiteral("/document/runtime/python.exe");
+        if (!QFileInfo::exists(runtime)) QSKIP("Optional document runtime unavailable");
+        QProcess decoder;
+        decoder.start(runtime, {QStringLiteral("-I"),QStringLiteral("-B"),QStringLiteral("-c"),
+            QStringLiteral("import sys; from asn1crypto import tsp\n"
+                "req = tsp.TimeStampReq.load(bytes.fromhex(sys.argv[1]), strict=True)\n"
+                "assert req['version'].native == 'v1' and req['cert_req'].native\n"
+                "assert req['nonce'].native == int.from_bytes(b'N'*16, 'big')\n"
+                "assert req['message_imprint']['hash_algorithm']['algorithm'].native == 'sha384'\n"
+                "ref = tsp.SigningCertificateV2.load(bytes.fromhex(sys.argv[2]), strict=True)['certs'][0]\n"
+                "assert ref['hash_algorithm']['algorithm'].native == 'sha384'\n"
+                "assert ref['issuer_serial']['issuer'][0].chosen.native['common_name'] == 'CA1'\n"
+                "assert ref['issuer_serial']['serial_number'].native == 32769\n"),
+            QString::fromLatin1(query.toHex()),QString::fromLatin1(ess.toHex())});
+        QVERIFY(decoder.waitForFinished(7000));
+        QVERIFY2(decoder.exitCode()==0, decoder.readAllStandardError().constData());
+    }
+
+    void signingDialogForgetsEndpoint()
+    {
+        if (!mread::PdfSignature::available()) QSKIP("Windows signing unavailable");
+        open(QStringLiteral("paper"));
+        click(QStringLiteral("pdfToolsButton"));
+        click(QStringLiteral("pdfSection_4"));
+        click(QStringLiteral("newPdfSignature"));
+        click(QStringLiteral("timestampEndpoint"));
+        auto *input = visual(QStringLiteral("timestampEndpoint"));
+        QVERIFY(input);
+        QVERIFY(input->setProperty("text",QStringLiteral("https://tsa.example/")));
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!visual(QStringLiteral("timestampEndpoint")));
+        click(QStringLiteral("newPdfSignature"));
+        QTRY_VERIFY(visual(QStringLiteral("timestampEndpoint")));
+        QVERIFY(visual(QStringLiteral("timestampEndpoint"))->property("text").toString().isEmpty());
+    }
+
+    void timestampEndpointPolicy()
+    {
+        using mread::PdfSignature;
+        QVERIFY(PdfSignature::validTsa({}));
+        QVERIFY(PdfSignature::validTsa(QStringLiteral("https://tsa.example:8443/rfc3161")));
+        for (auto url : {"http://tsa.example", "file:///C:/tmp", "https://user:pass@tsa.example",
+                         "https://tsa.example/#fragment", "https:///missing", "https://tsa.example:0",
+                         " https://tsa.example", "https://tsa.example:99999"})
+            QVERIFY2(!PdfSignature::validTsa(QString::fromLatin1(url)), url);
+        QVERIFY(!PdfSignature::validTsa(QStringLiteral("https://tsa.example/") + QString(2030, u'a')));
+    }
+
+    void approvalFieldsAndRevisionLimits()
+    {
+        // Inert structural fixtures. No signing, cryptographic checks or
+        // certificate-store operations occur while opening and listing fields.
+        struct Example { QByteArray ref; bool allowed, timestamp, later; };
+        const QList<Example> cases{
+            {"/Reference [<< /TransformMethod /FieldMDP /TransformParams << /Action /Include /Fields [] >> >>]",true,false,false},
+            {"/Reference [<< /TransformMethod /FieldMDP /TransformParams << /Action /All >> >>]",false,false,false},
+            {"/Reference [<< /TransformMethod /DocMDP >>]",false,false,false},
+            {{},false,true,false}, {{},false,false,true}
+        };
+        for (int i = 0; i < cases.size(); ++i) {
+            const auto sample = cases.at(i);
+            const auto source = dir.filePath(QStringLiteral("approval-structure-%1.pdf").arg(i));
+            const QByteArray kind = sample.timestamp ? "/Type /DocTimeStamp /SubFilter /ETSI.RFC3161" :
+                                                       "/Type /Sig /SubFilter /adbe.pkcs7.detached";
+            const QList<QByteArray> objects{
+                "<< /Type /Catalog /Pages 2 0 R /DSS << /Certs [] >> /AcroForm << /Fields [4 0 R 6 0 R] >> >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [4 0 R 6 0 R] >>",
+                "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Previous) /Rect [20 20 110 70] /V 5 0 R /P 3 0 R >>",
+                "<< " + kind + " /ByteRange [0 AAAAAAAAAA BBBBBBBBBB CCCCCCCCCC] /Contents <3006020101020101> " + sample.ref + " >>",
+                "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Next) /Rect [180 20 270 70] /P 3 0 R >>"
+            };
+            QByteArray bytes("%PDF-1.7\n");
+            QByteArray xref("xref\n0 7\n0000000000 65535 f \n");
+            int n = 0;
+            for (const auto &obj : objects) {
+                xref += QByteArray::number(bytes.size()).rightJustified(10,'0') + " 00000 n \n";
+                bytes += QByteArray::number(++n) + " 0 obj\n" + obj + "\nendobj\n";
+            }
+            bytes += xref + "trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n" + QByteArray::number(bytes.size()) + "\n%%EOF\n";
+            const auto start = bytes.indexOf("<3006"), end = start+18;
+            bytes.replace("AAAAAAAAAA",QByteArray::number(start).rightJustified(10,'0'));
+            bytes.replace("BBBBBBBBBB",QByteArray::number(end).rightJustified(10,'0'));
+            bytes.replace("CCCCCCCCCC",QByteArray::number(bytes.size()-end).rightJustified(10,'0'));
+            if (sample.later) bytes += "% later revision\n";
+            QFile output(source);
+            QVERIFY(output.open(QFile::WriteOnly) && output.write(bytes) == bytes.size());
+            output.close();
+            PdfWorkspace workspace;
+            QString error;
+            QVERIFY2(workspace.open(source,{},QString(),&error),qPrintable(error));
+            QVERIFY(workspace.scan(0));
+            const auto info = workspace.properties();
+            QVERIFY(info.value(QStringLiteral("signed")).toBool());
+            QVERIFY(info.value(QStringLiteral("hasDss")).toBool());
+            QCOMPARE(info.value(QStringLiteral("canAppendSignature")).toBool(),sample.allowed);
+            const auto fields = workspace.fields();
+            QCOMPARE(fields.size(),2);
+            QCOMPARE(fields.front().toMap().value(QStringLiteral("timestamp")).toBool(),sample.timestamp);
+            QVERIFY(fields.back().toMap().value(QStringLiteral("canSign")).toBool());
+        }
+    }
+
+    void pageRangesMergeSplitAndOptimize()
+    {
+        using P = PdfOrganizer;
+        QCOMPARE(P::pageOrder(QStringLiteral("4-2, 1, 2"),4), QList<int>({3,2,1,0,1}));
+        QVERIFY(P::pageOrder(QStringLiteral("2,,1"),2).isEmpty());
+        QVERIFY(P::pageOrder(QStringLiteral("1-3"),2).isEmpty());
+        P::Request task;
+        task.source = path;
+        task.operation = QStringLiteral("merge");
+        task.files = {QStringLiteral(MOREAD_SOURCE_DIR "/examples/Coastal-Field-Guide.pdf")};
+        task.target = dir.filePath(QStringLiteral("merged.pdf"));
+        try {
+            auto merged = P::produce(task);
+            QPdfDocument doc;
+            QCOMPARE(doc.load(merged),QPdfDocument::Error::None);
+            QVERIFY(doc.pageCount() >= 2);
+            QVERIFY(doc.getAllText(0).text().contains(QStringLiteral("Open PDF annotations")));
+            task.source = merged;
+            task.operation = QStringLiteral("pages");
+            task.pages = QStringLiteral("2,1,1");
+            task.turn = 90;
+            task.target = dir.filePath(QStringLiteral("reordered.pdf"));
+            QPdfDocument pages;
+            const auto copy = P::produce(task);
+            QCOMPARE(pages.load(copy),QPdfDocument::Error::None);
+            QCOMPARE(pages.pageCount(),3);
+            QCOMPARE(pages.pagePointSize(1),QSizeF(200,300));
+            QVERIFY(pages.getAllText(1).text().contains(QStringLiteral("Open PDF annotations")));
+            QCOMPARE(pages.getAllText(1).text(),pages.getAllText(2).text());
+            task.source = copy;
+            task.operation = QStringLiteral("split");
+            task.pages.clear();
+            task.target = dir.path();
+            task.group = 2;
+            const auto folder = P::produce(task);
+            QCOMPARE(QDir(folder).entryList(QDir::Files).size(),2);
+            task.operation = QStringLiteral("optimize");
+            task.target = dir.filePath(QStringLiteral("compressed.pdf"));
+            const auto output = P::produce(task);
+            QVERIFY(QFileInfo(output).size() > 100);
+            task.target = copy;
+            QVERIFY_THROWS_EXCEPTION(QString, P::produce(task));
+            std::stop_source cancellation;
+            cancellation.request_stop();
+            task.target = dir.filePath(QStringLiteral("cancelled.pdf"));
+            QVERIFY_THROWS_EXCEPTION(QString, P::produce(task, cancellation.get_token()));
+            QVERIFY(!QFileInfo::exists(task.target));
+        } catch (const QString &error) { QFAIL(qPrintable(error)); }
+    }
+
+    void destroyedPixelsAndMetadata()
+    {
+        PdfOrganizer::Request task;
+        task.source = path;
+        task.operation = QStringLiteral("redact");
+        task.target = dir.filePath(QStringLiteral("public.pdf"));
+        const auto rect = QRectF(.05,.04,.88,.22);
+        task.redactions.append(QVariantMap{{QStringLiteral("page"),0},{QStringLiteral("rect"),rect}});
+        try {
+            const auto copy = PdfOrganizer::produce(task);
+            QPdfDocument publicDoc;
+            QCOMPARE(publicDoc.load(copy),QPdfDocument::Error::None);
+            QVERIFY(publicDoc.getAllText(0).text().isEmpty());
+            const auto image = publicDoc.render(0, {600,400});
+            QCOMPARE(image.pixelColor(210,70), QColor(Qt::black));
+            QVERIFY(image.pixelColor(450,275).lightness()>240);
+            QFile file(copy);
+            QVERIFY(file.open(QFile::ReadOnly));
+            auto bytes = file.readAll();
+            QVERIFY(!bytes.contains("Open PDF annotations") && !bytes.contains("Peer note") &&
+                    !bytes.contains("Independent Author") && !bytes.contains("/AcroForm") && !bytes.contains("/Prev "));
+        } catch (const QString &error) { QFAIL(qPrintable(error)); }
+    }
+
+    void nonArchivalInput()
+    {
+        if (!PdfOrganizer::validationAvailable()) QSKIP("Optional veraPDF runtime absent");
+        PdfOrganizer::Request task;
+        task.source = path;
+        task.operation = QStringLiteral("validate");
+        try { PdfOrganizer::produce(task); QFAIL("Ordinary PDF incorrectly accepted as PDF/A"); }
+        catch (const QString &error) { QVERIFY2(error.contains(QStringLiteral("19005")),qPrintable(error)); }
+    }
+    void archiveFromPages()
+    {
+        if (!PdfOrganizer::validationAvailable()) QSKIP("Optional veraPDF runtime absent");
+        PdfOrganizer::Request task;
+        task.source = path;
+        task.operation = QStringLiteral("archive");
+        task.target = dir.filePath(QStringLiteral("archival.pdf"));
+        try {
+            const auto dest = PdfOrganizer::produce(task);
+            QPdfDocument check;
+            QCOMPARE(check.load(dest),QPdfDocument::Error::None);
+            QCOMPARE(check.pagePointSize(0),QSizeF(300,200));
+        } catch (const QString &error) { QFAIL(qPrintable(error)); }
+    }
+
     void objectEditorFromReaderPane()
     {
 #ifdef MOREAD_HAS_PDF_STUDIO
@@ -277,6 +989,20 @@ private slots:
             QTest::qWait(120);
             QVERIFY(window->grabWindow().save(output));
         }
+        click(QStringLiteral("reflowParagraph"));
+        QTRY_VERIFY(visual(QStringLiteral("paragraphText")));
+        auto *align=visual(QStringLiteral("paragraphAlignment"));
+        QVERIFY(align && align->setProperty("currentIndex",2));
+        window->resize(880,505);
+        QTest::qWait(120);
+        auto *apply=visual(QStringLiteral("paragraphApply"));
+        QVERIFY(apply && apply->isEnabled());
+        QVERIFY(window->contentItem()->boundingRect().contains(apply->mapToScene(apply->boundingRect().bottomRight())));
+        const auto sheetShot=qEnvironmentVariable("MOREAD_REFLOW_DEMO");
+        if (!sheetShot.isEmpty()) QVERIFY(window->grabWindow().save(sheetShot));
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!visual(QStringLiteral("paragraphText")));
+        QVERIFY(session->active());
         key(Qt::Key_Escape);
         QTRY_VERIFY(!session->active());
         key(Qt::Key_Escape);

@@ -1,5 +1,6 @@
 #include "ReaderEngine.h"
 #include "ReaderDocument_p.h"
+#include "PublicationFlow.h"
 #include <QTextBlock>
 #include <QTextBoundaryFinder>
 #include <QTextCursor>
@@ -63,8 +64,13 @@ bool ReaderEngine::splitChapter(int chapter, BookTextDocument *doc)
                     while (cut.isValid() && cut.textList() == list) cut = cut.next();
                 }
             }
-            if (cut.isValid() && cut.previous().isValid() && cut.previous().blockFormat().headingLevel() > 0)
+            for (int i = 0; i < 6 && cut.isValid() && cut.previous().isValid(); ++i) {
+                const auto prev = cut.previous().blockFormat();
+                const auto here = cut.blockFormat();
+                if (!prev.headingLevel() && !(flow::rule(prev) & flow::KeepNext) && !(flow::rule(here) & flow::KeepPrevious)) break;
+                if (here.pageBreakPolicy().testFlag(QTextFormat::PageBreak_AlwaysBefore)) break;
                 cut = cut.previous();
+            }
             if (cut.isValid() && cut.position() > begin + budget / 3) {
                 next = cut.position();
                 stop = next - 1;

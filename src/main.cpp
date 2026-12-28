@@ -229,7 +229,6 @@ int main(int argc, char *argv[])
     app.setOrganizationName(QStringLiteral("MoRead"));
     app.setOrganizationDomain(QStringLiteral("moread.local"));
     app.setApplicationName(QStringLiteral("MoRead"));
-    app.setApplicationDisplayName(QStringLiteral("墨阅 MoRead"));
     app.setApplicationVersion(QStringLiteral(MOREAD_VERSION));
     app.setWindowIcon(QIcon(QStringLiteral(":/assets/icon.png")));
     if (!qEnvironmentVariableIsEmpty("MOREAD_DATA_DIR")) {
@@ -272,6 +271,9 @@ int main(int argc, char *argv[])
     mread::ReaderEngine reader(&library);
 
     QQmlApplicationEngine engine;
+    QObject::connect(&library, &mread::LibraryModel::preferenceChanged, &engine, [&engine](const QString &key) {
+        if (key == u"uiLanguage") engine.retranslate();
+    });
     engine.rootContext()->setContextProperty(QStringLiteral("library"), &library);
     engine.rootContext()->setContextProperty(QStringLiteral("reader"), &reader);
     engine.rootContext()->setContextProperty(QStringLiteral("startupBookId"), startupBookId);

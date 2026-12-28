@@ -21,6 +21,9 @@ Popup {
     readonly property color paper: preferences.dark ? "#000000" : "#ffffff"
     readonly property color accent: preferences.dark ? "#fcde45" : "#003f7c"
     readonly property bool empty: !body.text.length
+    readonly property bool canCopy: !engine.isPdf || !!engine.pdfInfo.canCopy
+    readonly property string restriction: qsTranslate("MoRead", "此 PDF 未开放复制。可用 Alt 和左右键翻页。")
+    onCanCopyChanged: if (!canCopy && visible) body.deselect()
     signal selected()
     Settings {
         id: preferences
@@ -38,6 +41,7 @@ Popup {
             body.text = text
             body.cursorPosition = 0
             scroll.contentItem.contentY = 0
+            if (library.preferences.readerAnnouncements) body.Accessible.announce(body.Accessible.name)
         }
         body.forceActiveFocus()
     }
@@ -54,13 +58,14 @@ Popup {
         scroll.contentItem.contentY = 0
     }
     function carrySelection() {
+        if (!canCopy) return
         if (!body.selectedText.length) {
-            problem = "按住 Shift 并用方向键选字，或按 Ctrl+A 全选本页。"
+            problem = qsTranslate("MoRead", "按住 Shift 并用方向键选字，或按 Ctrl+A 全选本页。")
             body.forceActiveFocus()
             return
         }
         if (!engine.selectPageRange(side, body.selectionStart, body.selectionEnd)) {
-            problem = "选区没有可定位的文字。仍可按 Ctrl+C 复制。"
+            problem = qsTranslate("MoRead", "选区没有可定位的文字。仍可按 Ctrl+C 复制。")
             return
         }
         close()
@@ -76,6 +81,7 @@ Popup {
         target: root.engine
         enabled: root.visible
         function onCurrentPageChanged() { root.readPage() }
+        function onOcrChanged() { if (root.engine.ocrHere) root.readPage() }
         function onBookChanged() { root.close() }
     }
     Shortcut { sequence: "Ctrl+Return"; enabled: root.visible; onActivated: root.carrySelection() }
@@ -122,18 +128,18 @@ Popup {
         spacing: 10
         RowLayout {
             Caption {
-                text: "文本阅读  ·  " + root.engine.title
+                text: qsTranslate("MoRead", "文本阅读  ·  ") + root.engine.title
                 font.pixelSize: 19
                 font.weight: Font.Bold
             }
-            Key { text: "缩小"; enabled: preferences.size > 16; onClicked: root.resizeText(-2) }
+            Key { text: qsTranslate("MoRead", "缩小"); enabled: preferences.size > 16; onClicked: root.resizeText(-2) }
             Caption { Layout.fillWidth: false; text: preferences.size + " px" }
-            Key { text: "放大"; enabled: preferences.size < 64; onClicked: root.resizeText(2) }
+            Key { text: qsTranslate("MoRead", "放大"); enabled: preferences.size < 64; onClicked: root.resizeText(2) }
             Key {
-                text: preferences.dark ? "白底黑字" : "黑底白字"
+                text: preferences.dark ? qsTranslate("MoRead", "白底黑字") : qsTranslate("MoRead", "黑底白字")
                 onClicked: { preferences.dark = !preferences.dark; body.forceActiveFocus() }
             }
-            Key { text: "关闭"; onClicked: root.close() }
+            Key { text: qsTranslate("MoRead", "关闭"); onClicked: root.close() }
         }
         ScrollView {
             id: scroll
@@ -148,8 +154,8 @@ Popup {
                 padding: 14
                 cursorVisible: activeFocus
                 readOnly: true
-                selectByKeyboard: true
-                selectByMouse: true
+                selectByKeyboard: root.canCopy
+                selectByMouse: root.canCopy
                 activeFocusOnTab: true
                 persistentSelection: true
                 color: root.ink
@@ -158,9 +164,14 @@ Popup {
                 wrapMode: TextEdit.Wrap
                 textFormat: TextEdit.PlainText
                 font { family: Theme.uiFont; pixelSize: preferences.size }
-                Accessible.name: root.engine.title + " 第 " + (root.page + 1) + " 页正文"
-                Accessible.description: "按住 Shift 并用方向键选字，按 Ctrl 加回车返回书页标注。"
+                Accessible.name: root.engine.title + qsTranslate("MoRead", " 第 ") + (root.page + 1) + qsTranslate("MoRead", " 页正文")
+                Accessible.description: root.canCopy ? qsTranslate("MoRead", "按住 Shift 并用方向键选字，按 Ctrl 加回车返回书页标注。") : root.restriction
+                function restricted(event) {
+                    return !root.canCopy && (event.matches(StandardKey.Copy) || event.matches(StandardKey.SelectAll)
+                        || ((event.modifiers & Qt.ControlModifier) && [Qt.Key_C, Qt.Key_Insert, Qt.Key_A].indexOf(event.key) >= 0))
+                }
                 function managed(event) {
+                    if (restricted(event)) return true
                     if (event.modifiers & Qt.ControlModifier)
                         return [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Equal, Qt.Key_Plus, Qt.Key_Minus].indexOf(event.key) >= 0
                     if (event.modifiers & Qt.AltModifier) return event.key === Qt.Key_Left || event.key === Qt.Key_Right
@@ -170,12 +181,13 @@ Popup {
                 Keys.onPressed: (event) => {
                     if (!managed(event)) return
                     event.accepted = true
+                    if (restricted(event)) return
                     if (event.key === Qt.Key_F6) root.close()
                     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) root.carrySelection()
                     else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) root.turn(event.key === Qt.Key_Left ? -1 : 1)
                     else root.resizeText(event.key === Qt.Key_Minus ? -2 : 2)
                 }
-                placeholderText: "本页没有可读取的文字层。"
+                placeholderText: qsTranslate("MoRead", "本页没有可读取的文字层。")
                 placeholderTextColor: root.ink
                 background: Rectangle { radius: 6; color: root.paper; border.width: body.activeFocus ? 2 : 1; border.color: root.accent }
             }
@@ -183,22 +195,22 @@ Popup {
         Caption {
             color: root.accent
             wrapMode: Text.Wrap
-            text: root.problem || "Shift + 方向键选字，Ctrl+C 复制，Ctrl+回车在原页标注，Alt + 左右键翻页。"
+            text: root.canCopy ? (root.problem || qsTranslate("MoRead", "Shift + 方向键选字，Ctrl+C 复制，Ctrl+回车在原页标注，Alt + 左右键翻页。")) : root.restriction
         }
         RowLayout {
-            Key { text: "上一页"; enabled: root.page > 0; onClicked: root.turn(-1) }
+            Key { text: qsTranslate("MoRead", "上一页"); enabled: root.page > 0; onClicked: root.turn(-1) }
             Caption {
                 Layout.fillWidth: false
-                text: "第 " + (root.page + 1) + " 页，共 " + (root.engine.paginating ? "约 " : "") + root.engine.totalPages + " 页"
+                text: qsTranslate("MoRead", "第 %1 页，共 %2 页").arg(root.page + 1).arg((root.engine.paginating ? qsTranslate("MoRead", "约 ") : "") + root.engine.totalPages)
             }
-            Key { text: "下一页"; enabled: root.page + 1 < root.engine.totalPages; onClicked: root.turn(1) }
+            Key { text: qsTranslate("MoRead", "下一页"); enabled: root.page + 1 < root.engine.totalPages; onClicked: root.turn(1) }
             Item { Layout.fillWidth: true }
-            Key { text: "全选"; enabled: !root.empty; onClicked: { body.forceActiveFocus(); body.selectAll() } }
-            Key { text: "复制"; enabled: body.selectedText.length > 0; onClicked: body.copy() }
+            Key { text: qsTranslate("MoRead", "全选"); enabled: root.canCopy && !root.empty; onClicked: { body.forceActiveFocus(); body.selectAll() } }
+            Key { text: qsTranslate("MoRead", "复制"); enabled: root.canCopy && body.selectedText.length > 0; onClicked: body.copy() }
             Key {
                 objectName: "carrySelection"
-                text: "回到原页标注"
-                enabled: body.selectedText.length > 0
+                text: qsTranslate("MoRead", "回到原页标注")
+                enabled: root.canCopy && body.selectedText.length > 0
                 onClicked: root.carrySelection()
             }
         }

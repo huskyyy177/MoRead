@@ -6,10 +6,12 @@
 #include <QRectF>
 #include <QPolygonF>
 #include <QTransform>
+#include <QVariantList>
 #include <QColor>
 #include <QImage>
 #include <QTextDocument>
 #include <functional>
+#include <memory>
 #include <QSharedPointer>
 #include <QString>
 #include <QStringList>
@@ -59,9 +61,11 @@ struct FixedNode {
     QRectF rect;
     QString html, image;
     QByteArray vectorArt;
+    int vectorId = 0; // Nonzero only for artwork held by a reader worker.
     QColor background;
     QColor ink;
     int z = 0;
+    int sourceOrder = 0;
     qreal fontSize = 16;
     QTransform transform;
     QPolygonF clip;
@@ -88,6 +92,8 @@ struct Chapter {
     bool verticalLtr = false;
     bool rightToLeft = false;
     bool separateTitle = false; // TXT heading outside the body to preserve existing text offsets
+    QSharedPointer<const FixedPage> plate; // pre-paginated item inside a reflowable spine
+    bool publisherFixed = false; // Preserve OPF intent even for CSS-only pages.
 };
 
 struct TocEntry {
@@ -100,11 +106,17 @@ struct TocEntry {
 };
 
 class ZipArchive;
+class ReadChannel;
+using CompanionData=std::function<QByteArray(const QString &kind, const QString &name)>;
 
 struct WordLayer {
     struct Span { int start, end; QRectF box; bool vertical = false; };
     QString text;
     QVector<Span> spans;
+    QVariantList blocks;
+    int rotation = 0;
+    bool corrected = false;
+    QVariantList uncertain; // UTF-16 ranges and mean confidence
     int caret(const QPointF &point, bool clamp) const;
     QList<QPolygonF> regions(int from, int to) const;
 };
@@ -119,7 +131,12 @@ struct BookData {
     BookFormat format = BookFormat::Unknown;
     bool fixedLayout = false;
     bool isPdf = false;
+    bool recipientPdf = false; // A matching PKCS#12 identity must be selected for each session.
     bool protectedComic = false;
+    bool isolated = false;
+    std::shared_ptr<ReadChannel> publication;
+    std::function<QImage(int, QSize)> drawVector;
+    std::function<QString(int)> streamedHtml;
     bool rightToLeft = false;
     int pdfPageCount = 0;
     QString sourcePath;
@@ -138,7 +155,9 @@ struct BookData {
         QStringList families;
     };
     QHash<QString, EmbeddedFont> embeddedFonts;
+    std::function<QHash<QString, EmbeddedFont>()> trustedFonts;
     QHash<QString, QString> fontAliases;
+    QHash<QString, QString> publicationMediaTypes; // OPF paths, including extensionless items
     void applyFontAliases(QTextDocument *document) const;
     QHash<QString, QString> localAssetFiles; // referenced file key -> local source (only during import)
     bool missingLocalAssets = false;

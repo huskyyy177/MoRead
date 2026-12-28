@@ -36,6 +36,7 @@ Item {
     signal toast(string message, string iconName)
     signal noteEditRequested(string id, string note, string colorKey, string excerpt, string location)
     signal pdfToolsRequested()
+    signal publicationRequested()
     signal checkUpdatesRequested()
     signal settingsRequested()
     signal annotationDeleteRequested(string id)
@@ -54,11 +55,11 @@ Item {
     z: 40
 
     function panelTitle() {
-        if (panel === "toc") return "目录"
-        if (panel === "search") return "全文搜索"
-        if (panel === "bookmarks") return "书签"
-        if (panel === "annotations") return "标注与笔记"
-        if (panel === "settings") return "排版与主题"
+        if (panel === "toc") return qsTranslate("MoRead", "目录")
+        if (panel === "search") return qsTranslate("MoRead", "全文搜索")
+        if (panel === "bookmarks") return qsTranslate("MoRead", "书签")
+        if (panel === "annotations") return qsTranslate("MoRead", "标注与笔记")
+        if (panel === "settings") return qsTranslate("MoRead", "排版与主题")
         return ""
     }
 
@@ -147,7 +148,7 @@ Item {
                     Text {
                         id: tocCountText
                         anchors.centerIn: parent
-                        text: root.engine ? root.engine.toc.length + " 章" : ""
+                        text: root.engine ? root.engine.toc.length + qsTranslate("MoRead", " 章") : ""
                         color: root.tc.accent
                         font.family: Theme.uiFont
                         font.pixelSize: 11
@@ -165,7 +166,7 @@ Item {
                 iconColor: root.tc.text
                 buttonSize: 32
                 iconSize: 17
-                tooltip: "应用设置 (Ctrl+,)"
+                tooltip: qsTranslate("MoRead", "应用设置 (Ctrl+,)")
                 onClicked: root.settingsRequested()
             }
             PillButton {
@@ -175,7 +176,7 @@ Item {
                 anchors.rightMargin: 43
                 anchors.verticalCenter: parent.verticalCenter
                 compact: true
-                text: "检查更新"
+                text: qsTranslate("MoRead", "检查更新")
                 accentColor: root.tc.dark ? Theme.accent : root.tc.accent
                 onClicked: root.checkUpdatesRequested()
             }
@@ -186,7 +187,7 @@ Item {
                 iconSize: 19
                 iconColor: root.tc.text
                 hoverBg: root.hoverColor
-                tooltip: "关闭"
+                tooltip: qsTranslate("MoRead", "关闭")
                 onClicked: root.closeRequested()
             }
         }
@@ -311,7 +312,7 @@ Item {
                     Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "list_tree"; size: 36; color: root.faintText }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: "这本书没有提供目录"
+                        text: qsTranslate("MoRead", "这本书没有提供目录")
                         color: root.faintText
                         font.family: Theme.uiFont
                         font.pixelSize: 14
@@ -392,7 +393,7 @@ Item {
                                 selectedTextColor: "#FFFFFF"
                                 font.family: Theme.uiFont
                                 font.pixelSize: 14
-                                placeholderText: "输入关键词，搜索全书"
+                                placeholderText: qsTranslate("MoRead", "输入关键词，搜索全书")
                                 placeholderTextColor: root.faintText
                                 selectByMouse: true
                                 clip: true
@@ -445,12 +446,12 @@ Item {
                             Layout.fillWidth: true
                             text: {
                                 if (!root.engine) return ""
-                                if (searchField.text.trim().length === 0) return "在整本书中查找字词"
-                                if (root.engine.searching) return "正在搜索 " + root.engine.searchPercent + "% · 已找到 " + root.engine.searchCount + " 处"
-                                if (searchDebounce.running) return "准备搜索…"
-                                if (root.engine.moreSearchResults) return "已显示 " + root.engine.searchCount + " 处，向下查看更多"
-                                if (root.engine.searchCount > 0) return "找到 " + root.engine.searchCount + " 处匹配"
-                                return root.engine.searching ? "正在搜索…" : "未找到相关内容"
+                                if (searchField.text.trim().length === 0) return qsTranslate("MoRead", "在整本书中查找字词")
+                                if (root.engine.searching) return qsTranslate("MoRead", "正在搜索 ") + root.engine.searchPercent + qsTranslate("MoRead", "% · 已找到 ") + root.engine.searchCount + qsTranslate("MoRead", " 处")
+                                if (searchDebounce.running) return qsTranslate("MoRead", "准备搜索…")
+                                if (root.engine.moreSearchResults) return qsTranslate("MoRead", "已显示 ") + root.engine.searchCount + qsTranslate("MoRead", " 处，向下查看更多")
+                                if (root.engine.searchCount > 0) return qsTranslate("MoRead", "找到 ") + root.engine.searchCount + qsTranslate("MoRead", " 处匹配")
+                                return root.engine.searching ? qsTranslate("MoRead", "正在搜索…") : qsTranslate("MoRead", "未找到相关内容")
                             }
                             color: root.tc.muted
                             font.family: Theme.uiFont
@@ -463,7 +464,7 @@ Item {
                             iconSize: 15
                             iconColor: root.tc.text
                             hoverBg: root.hoverColor
-                            tooltip: "上一处"
+                            tooltip: qsTranslate("MoRead", "上一处")
                             Layout.alignment: Qt.AlignVCenter
                             onClicked: root.engine.prevSearchResult()
                         }
@@ -474,7 +475,7 @@ Item {
                             iconSize: 15
                             iconColor: root.tc.text
                             hoverBg: root.hoverColor
-                            tooltip: "下一处"
+                            tooltip: qsTranslate("MoRead", "下一处")
                             Layout.alignment: Qt.AlignVCenter
                             onClicked: root.engine.nextSearchResult()
                         }
@@ -500,7 +501,7 @@ Item {
                                 anchors.centerIn: parent
                                 compact: true
                                 outline: true
-                                text: "加载更多匹配"
+                                text: qsTranslate("MoRead", "加载更多匹配")
                                 onClicked: {
                                     var at = resultList.contentY
                                     root.engine.loadMoreSearchResults()
@@ -605,12 +606,12 @@ Item {
                                 width: parent.width
                                 horizontalAlignment: Text.AlignHCenter
                                 text: {
-                                    if (root.engine && root.engine.searching) return "搜索中，可以随时修改关键词"
+                                    if (root.engine && root.engine.searching) return qsTranslate("MoRead", "搜索中，可以随时修改关键词")
                                     if (searchDebounce.running) return ""
-                                    if (root.engine && root.engine.comic) return "漫画没有可搜索的文字层"
-                                    if (searchField.text.trim().length > 0) return "换一个词试试，或检查是否有错别字"
-                                    if (root.engine && root.engine.fixedLayout) return "搜索文档文字层"
-                                    return "输入关键词后，这里会列出全书的匹配段落"
+                                    if (root.engine && root.engine.comic) return qsTranslate("MoRead", "漫画没有可搜索的文字层")
+                                    if (searchField.text.trim().length > 0) return qsTranslate("MoRead", "换一个词试试，或检查是否有错别字")
+                                    if (root.engine && root.engine.fixedLayout) return qsTranslate("MoRead", "搜索文档文字层")
+                                    return qsTranslate("MoRead", "输入关键词后，这里会列出全书的匹配段落")
                                 }
                                 color: root.faintText
                                 font.family: Theme.uiFont
@@ -652,7 +653,7 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
-                                text: root.engine && root.engine.bookmarked ? "移除当前页书签" : "为当前页添加书签"
+                                text: root.engine && root.engine.bookmarked ? qsTranslate("MoRead", "移除当前页书签") : qsTranslate("MoRead", "为当前页添加书签")
                                 color: root.tc.accent
                                 font.family: Theme.uiFont
                                 font.pixelSize: 13
@@ -697,7 +698,7 @@ Item {
                                 spacing: 7
                                 Text {
                                     width: parent.width
-                                    text: "“" + (modelData.excerpt || "未命名页") + "”"
+                                    text: "“" + (modelData.excerpt || qsTranslate("MoRead", "未命名页")) + "”"
                                     textFormat: Text.PlainText
                                     color: root.tc.text
                                     font.family: Theme.displayFont
@@ -708,7 +709,7 @@ Item {
                                     elide: Text.ElideRight
                                 }
                                 Text {
-                                    text: "第 " + modelData.page + " 页  ·  " + Theme.formatBookmarkTime(modelData.createdAt)
+                                    text: qsTranslate("MoRead", "第 %1 页").arg(modelData.page) + "  ·  " + Theme.formatBookmarkTime(modelData.createdAt)
                                     color: root.faintText
                                     font.family: Theme.uiFont
                                     font.pixelSize: 12
@@ -736,7 +737,7 @@ Item {
                                 iconColor: root.tc.muted
                                 hoverBg: root.hoverColor
                                 danger: true
-                                tooltip: "删除书签"
+                                tooltip: qsTranslate("MoRead", "删除书签")
                                 onClicked: root.engine.removeBookmark(index)
                             }
                         }
@@ -760,7 +761,7 @@ Item {
                             Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "bookmark"; size: 34; color: root.faintText }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                text: "还没有书签"
+                                text: qsTranslate("MoRead", "还没有书签")
                                 color: root.tc.text
                                 font.family: Theme.uiFont
                                 font.pixelSize: 14
@@ -769,7 +770,7 @@ Item {
                             Text {
                                 width: parent.width
                                 horizontalAlignment: Text.AlignHCenter
-                                text: "遇到想反复回看的段落，点击上方按钮或右上角的书签图标，把这一页收藏起来。"
+                                text: qsTranslate("MoRead", "遇到想反复回看的段落，点击上方按钮或右上角的书签图标，把这一页收藏起来。")
                                 color: root.faintText
                                 font.family: Theme.uiFont
                                 font.pixelSize: 12
@@ -810,7 +811,7 @@ Item {
                             }
                             Text {
                                 width: 300
-                                text: "共 " + (root.engine ? root.engine.annotationCount : 0) + " 处标注 · 拖选文字 / 区域，或用画笔手绘"
+                                text: qsTranslate("MoRead", "共 ") + (root.engine ? root.engine.annotationCount : 0) + qsTranslate("MoRead", " 处标注 · 拖选文字 / 区域，或用画笔手绘")
                                 color: root.tc.accent
                                 font.family: Theme.uiFont
                                 font.pixelSize: 12
@@ -823,7 +824,7 @@ Item {
                     PillButton {
                         visible: root.engine && root.engine.isPdf
                         compact: true
-                        text: "PDF 内嵌批注 · " + (root.engine ? root.engine.embeddedNotes.length : 0) + "   /   写回 PDF"
+                        text: qsTranslate("MoRead", "PDF 内嵌批注 · ") + (root.engine ? root.engine.embeddedNotes.length : 0) + qsTranslate("MoRead", "   /   写回 PDF")
                         icon: "pdf_edit"
                         Layout.alignment: Qt.AlignHCenter
                         onClicked: root.pdfToolsRequested()
@@ -873,7 +874,7 @@ Item {
                                         Text {
                                             id: annotTypeText
                                             anchors.centerIn: parent
-                                            text: modelData.typeLabel || "高亮"
+                                            text: modelData.typeLabel || qsTranslate("MoRead", "高亮")
                                             color: root.annotColor(modelData.color || "yellow")
                                             font.family: Theme.uiFont
                                             font.pixelSize: 10
@@ -950,7 +951,7 @@ Item {
                                     iconSize: 15
                                     iconColor: root.tc.muted
                                     hoverBg: root.hoverColor
-                                    tooltip: "编辑笔记"
+                                    tooltip: qsTranslate("MoRead", "编辑笔记")
                                     onClicked: root.noteEditRequested(modelData.id, modelData.note || "",
                                                                       modelData.color || "yellow",
                                                                       modelData.text || "", modelData.location || "")
@@ -962,7 +963,7 @@ Item {
                                     iconColor: root.tc.muted
                                     hoverBg: root.hoverColor
                                     danger: true
-                                    tooltip: "删除标注"
+                                    tooltip: qsTranslate("MoRead", "删除标注")
                                     objectName: "deleteAnnotation_" + modelData.id
                                     onClicked: root.annotationDeleteRequested(modelData.id)
                                 }
@@ -998,7 +999,7 @@ Item {
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                text: "还没有标注"
+                                text: qsTranslate("MoRead", "还没有标注")
                                 color: root.tc.text
                                 font.family: Theme.uiFont
                                 font.pixelSize: 14
@@ -1007,7 +1008,7 @@ Item {
                             Text {
                                 width: parent.width
                                 horizontalAlignment: Text.AlignHCenter
-                                text: "在正文中按住鼠标拖动选择文字，松开后即可高亮、划线、写笔记或复制；PDF 还支持文字级划选（按住 Shift 拖动则框选页面区域）。点击顶栏的羽毛图标开启画笔，可在页面上自由手绘。"
+                                text: qsTranslate("MoRead", "在正文中按住鼠标拖动选择文字，松开后即可高亮、划线、写笔记或复制；PDF 还支持文字级划选（按住 Shift 拖动则框选页面区域）。点击顶栏的羽毛图标开启画笔，可在页面上自由手绘。")
                                 color: root.faintText
                                 font.family: Theme.uiFont
                                 font.pixelSize: 12
@@ -1041,7 +1042,7 @@ Item {
                     // ---- PDF options ----
                     Text {
                         visible: root.engine && root.engine.fixedLayout
-                        text: "版面与图像"
+                        text: qsTranslate("MoRead", "版面与图像")
                         color: root.tc.text
                         font.family: Theme.uiFont
                         font.pixelSize: 14
@@ -1054,9 +1055,9 @@ Item {
                         spacing: 8
                         Repeater {
                             model: [
-                                { "key": "fitWidth", "label": "适合宽度" },
-                                { "key": "fitHeight", "label": "适合高度" },
-                                { "key": "fitPage", "label": "适合整页" }
+                                { "key": "fitWidth", "label": qsTranslate("MoRead", "适合宽度") },
+                                { "key": "fitHeight", "label": qsTranslate("MoRead", "适合高度") },
+                                { "key": "fitPage", "label": qsTranslate("MoRead", "适合整页") }
                             ]
                             delegate: Rectangle {
                                 objectName: "fixed_" + modelData.key
@@ -1098,8 +1099,8 @@ Item {
                         spacing: 12
                         Repeater {
                             model: [
-                                { "key": "crop", "label": "自动裁白边", "hint": "裁掉页面四周的空白区域" },
-                                { "key": "dark", "label": "PDF 深色阅读", "hint": "反转页面颜色，减轻夜间阅读时的眩光" }
+                                { "key": "crop", "label": qsTranslate("MoRead", "自动裁白边"), "hint": qsTranslate("MoRead", "裁掉页面四周的空白区域") },
+                                { "key": "dark", "label": qsTranslate("MoRead", "PDF 深色阅读"), "hint": qsTranslate("MoRead", "反转页面颜色，减轻夜间阅读时的眩光") }
                             ]
                             delegate: Row {
                                 width: settingsCol.width
@@ -1139,7 +1140,7 @@ Item {
 
                     // ---- Theme ----
                     Text {
-                        text: "阅读主题"
+                        text: qsTranslate("MoRead", "阅读主题")
                         color: root.tc.text
                         font.family: Theme.uiFont
                         font.pixelSize: 14
@@ -1169,7 +1170,7 @@ Item {
                                     Behavior on border.width { NumberAnimation { duration: 110 } }
                                     Text {
                                         anchors.centerIn: parent
-                                        text: "文"
+                                        text: qsTranslate("MoRead", "文")
                                         color: modelData.text
                                         font.family: Theme.displayFont
                                         font.pixelSize: 24
@@ -1214,7 +1215,7 @@ Item {
                         visible: root.engine && !root.engine.fixedLayout
                         // ---- Font family ----
                         Text {
-                            text: "正文字体"
+                            text: qsTranslate("MoRead", "正文字体")
                             color: root.tc.text
                             font.family: Theme.uiFont
                             font.pixelSize: 14
@@ -1226,10 +1227,10 @@ Item {
                             spacing: 9
                             Repeater {
                                 model: [
-                                    { "key": "serif", "label": "宋体", "family": "STSong" },
-                                    { "key": "sans", "label": "黑体", "family": "Microsoft YaHei UI" },
-                                    { "key": "kai", "label": "楷体", "family": "KaiTi" },
-                                    { "key": "system", "label": "系统", "family": "Microsoft YaHei UI" }
+                                    { "key": "serif", "label": qsTranslate("MoRead", "宋体"), "family": "STSong" },
+                                    { "key": "sans", "label": qsTranslate("MoRead", "黑体"), "family": "Microsoft YaHei UI" },
+                                    { "key": "kai", "label": qsTranslate("MoRead", "楷体"), "family": "KaiTi" },
+                                    { "key": "system", "label": qsTranslate("MoRead", "系统"), "family": "Microsoft YaHei UI" }
                                 ]
                                 delegate: Rectangle {
                                     id: fontCell
@@ -1247,7 +1248,7 @@ Item {
                                         spacing: 1
                                         Text {
                                             anchors.horizontalCenter: parent.horizontalCenter
-                                            text: "字"
+                                            text: qsTranslate("MoRead", "字")
                                             color: fontCell.selected ? "#FBF6EA" : root.tc.text
                                             font.family: modelData.family
                                             font.pixelSize: 20
@@ -1277,7 +1278,7 @@ Item {
                         Row {
                             width: parent.width
                             Text {
-                                text: "字号"
+                                text: qsTranslate("MoRead", "字号")
                                 color: root.tc.text
                                 font.family: Theme.uiFont
                                 font.pixelSize: 14
@@ -1336,7 +1337,7 @@ Item {
                         Row {
                             width: parent.width
                             Text {
-                                text: "行间距"
+                                text: qsTranslate("MoRead", "行间距")
                                 color: root.tc.text
                                 font.family: Theme.uiFont
                                 font.pixelSize: 14
@@ -1370,7 +1371,7 @@ Item {
 
                         // ---- Margins ----
                         Text {
-                            text: "页边距"
+                            text: qsTranslate("MoRead", "页边距")
                             color: root.tc.text
                             font.family: Theme.uiFont
                             font.pixelSize: 14
@@ -1381,7 +1382,7 @@ Item {
                             width: parent.width
                             spacing: 8
                             Repeater {
-                                model: ["窄", "适中", "宽"]
+                                model: [qsTranslate("MoRead", "窄"), qsTranslate("MoRead", "适中"), qsTranslate("MoRead", "宽")]
                                 delegate: Rectangle {
                                     readonly property bool selected: root.engine && root.engine.marginLevel === index
                                     width: (settingsCol.width - 16) / 3
@@ -1414,7 +1415,7 @@ Item {
 
                     // ---- Layout switches ----
                     Text {
-                        text: "页面与动效"
+                        text: qsTranslate("MoRead", "页面与动效")
                         color: root.tc.text
                         font.family: Theme.uiFont
                         font.pixelSize: 14
@@ -1430,7 +1431,7 @@ Item {
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - 56
-                            text: "从右向左翻页"
+                            text: qsTranslate("MoRead", "从右向左翻页")
                             color: root.tc.text
                             font { family: Theme.uiFont; pixelSize: 13; weight: Font.Medium }
                         }
@@ -1452,7 +1453,7 @@ Item {
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - 56
-                            text: "长图模式"
+                            text: qsTranslate("MoRead", "长图模式")
                             color: root.tc.text
                             font { family: Theme.uiFont; pixelSize: 13; weight: Font.Medium }
                         }
@@ -1473,7 +1474,7 @@ Item {
                             width: parent.width - 56
                             spacing: 2
                             Text {
-                                text: "双页排版"
+                                text: qsTranslate("MoRead", "双页排版")
                                 color: root.tc.text
                                 font.family: Theme.uiFont
                                 font.pixelSize: 13
@@ -1481,9 +1482,9 @@ Item {
                             }
                             Text {
                                 width: parent.width
-                                text: root.engine && root.engine.stripMode ? "切换双页将退出长图模式" : root.engine && root.engine.dualPage && !root.engine.activeDual
-                                      ? "当前窗口较窄，拉宽窗口后将自动并排显示两页"
-                                      : "宽屏时像摊开的书一样并排显示两页"
+                                text: root.engine && root.engine.stripMode ? qsTranslate("MoRead", "切换双页将退出长图模式") : root.engine && root.engine.dualPage && !root.engine.activeDual
+                                      ? qsTranslate("MoRead", "当前窗口较窄，拉宽窗口后将自动并排显示两页")
+                                      : qsTranslate("MoRead", "宽屏时像摊开的书一样并排显示两页")
                                 color: root.faintText
                                 font.family: Theme.uiFont
                                 font.pixelSize: 12
@@ -1509,7 +1510,7 @@ Item {
                             width: parent.width - 56
                             spacing: 2
                             Text {
-                                text: "翻页动画"
+                                text: qsTranslate("MoRead", "翻页动画")
                                 color: root.tc.text
                                 font.family: Theme.uiFont
                                 font.pixelSize: 13
@@ -1517,7 +1518,7 @@ Item {
                             }
                             Text {
                                 width: parent.width
-                                text: "翻页时使用柔和的滑动过渡"
+                                text: qsTranslate("MoRead", "翻页时使用柔和的滑动过渡")
                                 color: root.faintText
                                 font.family: Theme.uiFont
                                 font.pixelSize: 12
@@ -1543,7 +1544,7 @@ Item {
                             width: parent.width - 56
                             spacing: 2
                             Text {
-                                text: "连续滚动"
+                                text: qsTranslate("MoRead", "连续滚动")
                                 color: root.tc.text
                                 font.family: Theme.uiFont
                                 font.pixelSize: 13
@@ -1551,7 +1552,7 @@ Item {
                             }
                             Text {
                                 width: parent.width
-                                text: "空格和翻页键按屏滚动，保留少量上文。滚轮始终可用。"
+                                text: qsTranslate("MoRead", "空格和翻页键按屏滚动，保留少量上文。滚轮始终可用。")
                                 color: root.faintText
                                 font.family: Theme.uiFont
                                 font.pixelSize: 12
@@ -1570,19 +1571,56 @@ Item {
 
                     Column {
                         width: parent.width
+                        visible: !!root.engine && root.engine.bookFontsOffered
+                        spacing: 6
+                        Text {
+                            width: parent.width
+                            wrapMode: Text.Wrap
+                            color: root.tc.muted
+                            font { family: Theme.uiFont; pixelSize: 12 }
+                            text: qsTranslate("MoRead", "启用后，主进程会加载这本书的字体。请仅对可信文件使用，关闭本书后授权失效。")
+                        }
+                        PillButton {
+                            objectName: "trustCurrentBookFonts"
+                            compact: true
+                            text: qsTranslate("MoRead", "信任本书并加载字体")
+                            onClicked: if (!root.engine.allowCurrentBookFonts())
+                                root.toast(qsTranslate("MoRead", "未能启用书内字体"), "info")
+                        }
+                    }
+                    Column {
+                        width: parent.width
+                        visible: !!root.engine && root.engine.publication.supported
+                        spacing: 8
+                        PillButton {
+                            objectName: "publisherLayout"
+                            compact: true
+                            text: qsTranslate("MoRead", "EPUB 原书排版 · CSS")
+                            onClicked: root.publicationRequested()
+                        }
+                        Text {
+                            width: parent.width
+                            wrapMode: Text.Wrap
+                            color: root.tc.muted
+                            font { family: Theme.uiFont; pixelSize: 12 }
+                            text: qsTranslate("MoRead", "在阅读页查看原书样式。正文位置能准确对应时自动同步。分栏或窄窗口会单独打开。")
+                        }
+                    }
+                    Column {
+                        width: parent.width
                         visible: root.engine && !root.engine.fixedLayout
                         spacing: 9
                         Item { width: 1; height: 7 }
                         Text {
-                            text: "书写方向"
+                            text: qsTranslate("MoRead", "书写方向")
                             color: root.tc.text
                             font { family: Theme.uiFont; pixelSize: 14; weight: Font.DemiBold }
                         }
                         Row {
                             spacing: 5
                             Repeater {
-                                model: [{id:"auto", label:"跟随原书"}, {id:"horizontal", label:"横排"},
-                                        {id:"vertical", label:"竖排右起"}, {id:"vertical-lr", label:"竖排左起"}]
+                                model: [{id:"auto", label:qsTranslate("MoRead", "跟随原书")}, {id:"horizontal", label:qsTranslate("MoRead", "横排")},
+                                        {id:"vertical", label:qsTranslate("MoRead", "竖排右起")}, {id:"vertical-lr", label:qsTranslate("MoRead", "竖排左起")}]
                                 delegate: Rectangle {
                                     width: (settingsCol.width - 15) / 4
                                     height: 34
@@ -1615,12 +1653,12 @@ Item {
                         Text {
                             width: parent.width
                             wrapMode: Text.Wrap
-                            text: "竖排可选择从左或从右起列。含表格的章节保留横排。"
+                            text: qsTranslate("MoRead", "竖排可选择从左或从右起列。含表格的章节保留横排。")
                             color: root.tc.muted
                             font { family: Theme.uiFont; pixelSize: 11 }
                         }
                         Text {
-                            text: "本书自定义 CSS"
+                            text: qsTranslate("MoRead", "本书自定义 CSS")
                             color: root.tc.text
                             font { family: Theme.uiFont; pixelSize: 14; weight: Font.DemiBold }
                         }
@@ -1640,7 +1678,7 @@ Item {
                                 selectByMouse: true
                                 wrapMode: Text.Wrap
                                 padding: 9
-                                Accessible.name: "本书 CSS"
+                                Accessible.name: qsTranslate("MoRead", "本书 CSS")
                                 font { family: "Consolas"; pixelSize: 13 }
                             }
                         }
@@ -1648,7 +1686,7 @@ Item {
                             spacing: 8
                             PillButton {
                                 compact: true
-                                text: "应用样式"
+                                text: qsTranslate("MoRead", "应用样式")
                                 objectName: "applyBookStyle"
                                 onClicked: root.engine.setCustomCss(cssBox.text)
                             }
@@ -1656,7 +1694,7 @@ Item {
                                 compact: true
                                 primary: false
                                 outline: true
-                                text: "恢复默认"
+                                text: qsTranslate("MoRead", "恢复默认")
                                 onClicked: { cssBox.text = ""; root.engine.setCustomCss("") }
                             }
                         }
@@ -1671,7 +1709,7 @@ Item {
                         Row {
                             width: parent.width
                             Text {
-                                text: "自定义字体"
+                                text: qsTranslate("MoRead", "自定义字体")
                                 color: root.tc.text
                                 font.family: Theme.uiFont
                                 font.pixelSize: 14
@@ -1687,7 +1725,7 @@ Item {
                                 border.color: root.borderColor
                                 Text {
                                     anchors.centerIn: parent
-                                    text: "导入字体"
+                                    text: qsTranslate("MoRead", "导入字体")
                                     color: root.tc.accent
                                     font.family: Theme.uiFont
                                     font.pixelSize: 12
@@ -1706,7 +1744,7 @@ Item {
                         Text {
                             visible: !root.engine || root.engine.customFonts.length === 0
                             width: parent.width
-                            text: "支持导入 .ttf / .otf / .ttc 字体文件，导入后会出现在下方列表"
+                            text: qsTranslate("MoRead", "支持导入 .ttf / .otf / .ttc 字体文件，导入后会出现在下方列表")
                             color: root.faintText
                             font.family: Theme.uiFont
                             font.pixelSize: 12
@@ -1750,7 +1788,7 @@ Item {
                     // ---- Annotation export ----
                     Item { width: 1; height: 22 }
                     Text {
-                        text: "导出笔记、边注和书签"
+                        text: qsTranslate("MoRead", "导出笔记、边注和书签")
                         color: root.tc.text
                         font.family: Theme.uiFont
                         font.pixelSize: 14
@@ -1762,8 +1800,8 @@ Item {
                         spacing: 8
                         Repeater {
                             model: [
-                                { "key": "md", "label": "导出 Markdown" },
-                                { "key": "json", "label": "导出 JSON" }
+                                { "key": "md", "label": qsTranslate("MoRead", "导出 Markdown") },
+                                { "key": "json", "label": qsTranslate("MoRead", "导出 JSON") }
                             ]
                             delegate: Rectangle {
                                 width: (settingsCol.width - 8) / 2
@@ -1799,7 +1837,7 @@ Item {
                     Item { width: 1; height: 22 }
                     PillButton {
                         compact: true
-                        text: "应用设置 · 侧栏、翻译与缓存"
+                        text: qsTranslate("MoRead", "应用设置 · 侧栏、翻译与缓存")
                         icon: "settings_2"
                         onClicked: root.settingsRequested()
                     }
@@ -1808,7 +1846,7 @@ Item {
                     Row {
                         width: parent.width
                         Text {
-                            text: "自定义快捷键"
+                            text: qsTranslate("MoRead", "自定义快捷键")
                             color: root.tc.text
                             font.family: Theme.uiFont
                             font.pixelSize: 14
@@ -1816,7 +1854,7 @@ Item {
                         }
                         Item { width: parent.width - 300; height: 1 }
                         Text {
-                            text: "输入按键序列后回车保存"
+                            text: qsTranslate("MoRead", "输入按键序列后回车保存")
                             color: root.faintText
                             font.family: Theme.uiFont
                             font.pixelSize: 11
@@ -1879,7 +1917,7 @@ Item {
                             spacing: 8
                             Icon { name: "rotate_ccw"; size: 16; color: root.tc.text; anchors.verticalCenter: parent.verticalCenter }
                             Text {
-                                text: "恢复默认排版"
+                                text: qsTranslate("MoRead", "恢复默认排版")
                                 color: root.tc.text
                                 font.family: Theme.uiFont
                                 font.pixelSize: 13
@@ -1906,8 +1944,8 @@ Item {
                         textFormat: Text.PlainText
                         text: (root.keyHints.prevPage || "Left").replace(/Left$/, "←") + " "
                               + (root.keyHints.nextPage || "Right").replace(/Right$/, "→")
-                              + " 翻页  ·  " + (root.keyHints.bookmark || "Ctrl+B")
-                              + " 书签  ·  " + (root.keyHints.search || "Ctrl+F") + " 搜索  ·  F11 全屏"
+                              + qsTranslate("MoRead", " 翻页  ·  ") + (root.keyHints.bookmark || "Ctrl+B")
+                              + qsTranslate("MoRead", " 书签  ·  ") + (root.keyHints.search || "Ctrl+F") + qsTranslate("MoRead", " 搜索  ·  F11 全屏")
                         color: root.faintText
                         font.family: Theme.uiFont
                         font.pixelSize: 11
@@ -1926,9 +1964,9 @@ Item {
 
     FileDialog {
         id: fontDialog
-        title: "选择要导入的字体文件"
+        title: qsTranslate("MoRead", "选择要导入的字体文件")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["字体文件 (*.ttf *.otf *.ttc)"]
+        nameFilters: [qsTranslate("MoRead", "字体文件 (*.ttf *.otf *.ttc)")]
         onAccepted: {
             if (root.engine)
                 root.engine.importFontFile(selectedFile.toString().replace(/^file:\/\/\//, ""))

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(MoRead VERSION 1.3.0 LANGUAGES CXX)
+project(MoRead VERSION 1.6.0 LANGUAGES CXX)
 
 # Ninja compares the /showIncludes prefix byte for byte. Some Chinese MSVC
 # installations report an extra space when CMake probes a nested include.
@@ -19,7 +19,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Xml Svg Pdf Sql Network)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Xml Svg Pdf Sql Network LinguistTools)
 if(WIN32)
     find_package(Qt6 6.8 REQUIRED COMPONENTS ZlibPrivate)
     set(MOREAD_ZLIB Qt6::ZlibPrivate)
@@ -51,6 +51,7 @@ set(MOREAD_SOURCES
     src/core/LocalAssets.h
     src/core/LocalAssets.cpp
     src/core/FixedPage.cpp
+    src/core/FixedPageText.cpp
     src/core/FixedPage.h
     src/core/BookData.h
     src/core/BookData.cpp
@@ -85,6 +86,13 @@ set(MOREAD_SOURCES
     src/core/ReadingTasks.h
     src/core/LibraryModel.cpp
     src/core/Preferences.cpp
+    src/core/UiText.h
+    src/core/UiText.cpp
+    src/core/OcrRuntime.h
+    src/core/OcrStructure.cpp
+    src/core/OcrStructure.h
+    src/core/OcrDocument.cpp
+    src/core/OcrDocument.h
     src/core/OcrEngine.h
     src/core/OcrEngine.cpp
     src/core/OcrService.cpp
@@ -92,6 +100,9 @@ set(MOREAD_SOURCES
     src/core/ReaderOcr.cpp
     src/core/TranslationClient.cpp
     src/core/TranslationClient.h
+    src/core/InferenceQueue.h
+    src/core/CitationLookup.cpp
+    src/core/CitationLookup.h
     src/core/LibraryStudy.cpp
     src/core/LocalDictionary.cpp
     src/core/LocalDictionary.h
@@ -103,6 +114,28 @@ set(MOREAD_SOURCES
     src/core/LocalExtensions.h
     src/core/LocalExtensions.cpp
     src/core/MuHelpers.h
+    src/core/DocumentBroker.cpp
+    src/core/DocumentBroker.h
+    src/core/DocumentInspector.cpp
+    src/core/DocumentInspector.h
+    src/core/ResearchDesk.cpp
+    src/core/ResearchDesk.h
+    src/core/BilingualBook.cpp
+    src/core/BilingualBook.h
+    src/core/ResearchIndex.cpp
+    src/core/ResearchIndex.h
+    src/core/ResearchReferences.cpp
+    src/core/PdfDifference.cpp
+    src/core/PdfDifference.h
+    src/core/PdfTrust.cpp
+    src/core/PdfTrust.h
+    src/core/PdfTimeStamp_p.h
+    src/core/PdfTimestampProtocol.h
+    src/core/PdfOrganizer.cpp
+    src/core/PdfOrganizer.h
+    src/core/PdfSandbox.cpp
+    src/core/PdfSandbox.h
+    src/core/PdfProtocol.h
     src/core/PdfStudio.h
     src/core/PdfStudio.cpp
     src/core/PdfSignature.h
@@ -114,16 +147,53 @@ set(MOREAD_SOURCES
     src/core/PdfTextLayer.h
     src/core/PdfWorkspace.cpp
     src/core/ReaderEngine.h
+    src/core/ReadChannel.h
+    src/core/ReadChannel.cpp
+    src/core/PdfReadSession.h
+    src/core/PdfReadSession.cpp
+    src/core/ReadPdfBackend.h
+    src/core/ReadPdfBackend.cpp
     src/core/ReaderEngine.cpp
     src/core/ReaderDocument_p.h
     src/core/ReaderFlow.cpp
+    src/core/PublicationView.cpp
+    src/core/PublicationView.h
+    src/core/PublicationTextMap.h
+    src/core/PublicationFlow.cpp
+    src/core/PublicationFlow.h
     src/core/PageLayers.h
     src/core/ReaderStrip.cpp
     src/core/ReaderPdf.cpp
 )
 
 add_library(moread_core STATIC ${MOREAD_SOURCES})
-set_source_files_properties(src/core/UpdateChecker.cpp PROPERTIES COMPILE_DEFINITIONS "MOREAD_VERSION=\"${PROJECT_VERSION}\"")
+qt_add_lrelease(TS_FILES translations/moread_en.ts QM_FILES_OUTPUT_VARIABLE mo_translations)
+qt_add_resources(moread_core moread_translations
+    PREFIX "/moread/i18n" BASE "${CMAKE_CURRENT_BINARY_DIR}" FILES ${mo_translations})
+set_source_files_properties(src/core/UpdateChecker.cpp src/core/PdfTrust.cpp src/core/DocumentInspector.cpp PROPERTIES COMPILE_DEFINITIONS "MOREAD_VERSION=\"${PROJECT_VERSION}\"")
+set(MOREAD_WEBVIEW_ENABLED OFF CACHE INTERNAL "EPUB publisher CSS engine")
+if(MSVC AND EXISTS "${CMAKE_BINARY_DIR}/webview/build/native/x64/WebView2LoaderStatic.lib")
+    set(MOREAD_WEBVIEW_ENABLED ON CACHE INTERNAL "EPUB publisher CSS engine")
+    message(STATUS "WebView2 EPUB publisher CSS engine enabled")
+    qt_add_resources(moread_core publication_layout PREFIX "/moread/epub"
+        BASE "src/core" FILES src/core/PublicationLayout.js)
+    set_property(SOURCE src/core/PublicationView.cpp APPEND PROPERTY COMPILE_DEFINITIONS MOREAD_WEBVIEW=1)
+    set_property(SOURCE src/core/PublicationView.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}/webview/build/native/include")
+    target_link_libraries(moread_core PRIVATE "${CMAKE_BINARY_DIR}/webview/build/native/x64/WebView2LoaderStatic.lib"
+        ole32 oleaut32 shlwapi version advapi32)
+endif()
+set(MOREAD_DOCUMENT_ENABLED OFF CACHE INTERNAL "Isolated document worker")
+if(WIN32 AND EXISTS "${CMAKE_BINARY_DIR}/document/runtime/python.exe" AND EXISTS "${CMAKE_BINARY_DIR}/document/runtime/modules.zip")
+    set(MOREAD_DOCUMENT_ENABLED ON CACHE INTERNAL "Isolated document worker")
+    message(STATUS "Offline document inspection, PAdES and document timestamps enabled")
+    target_compile_definitions(moread_core PRIVATE MOREAD_DOCUMENT_RUNTIME=1)
+    target_link_libraries(moread_core PRIVATE userenv advapi32 crypt32)
+    file(GLOB _document_scripts CONFIGURE_DEPENDS "tools/document/*.py")
+    foreach(script IN LISTS _document_scripts)
+        get_filename_component(name "${script}" NAME)
+        configure_file("${script}" "${CMAKE_BINARY_DIR}/document/runtime/${name}" COPYONLY)
+    endforeach()
+endif()
 target_include_directories(moread_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(moread_core PUBLIC QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
 target_link_libraries(moread_core PUBLIC
@@ -171,7 +241,38 @@ target_link_libraries(MoRead PRIVATE
 )
 
 include(scripts/Translation.cmake)
+# Only the document writer depends on this optional Qt zip interface.
+# Other configurations still provide the self-contained HTML export.
+if(MSVC AND MOREAD_TRANSLATION_ENABLED AND TARGET Qt6::CorePrivate)
+    set_property(SOURCE src/core/BilingualBook.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+        "$<TARGET_PROPERTY:Qt6::CorePrivate,INTERFACE_INCLUDE_DIRECTORIES>")
+endif()
+set(MOREAD_RESEARCH_ENABLED OFF CACHE INTERNAL "Local multilingual retrieval")
+if(MOREAD_OCR_ENABLED AND MOREAD_TRANSLATION_ENABLED AND EXISTS "${CMAKE_BINARY_DIR}/research/e5-small-int8.onnx"
+   AND EXISTS "${CMAKE_BINARY_DIR}/research/sentencepiece.bpe.model")
+    set(MOREAD_RESEARCH_ENABLED ON CACHE INTERNAL "Local multilingual retrieval")
+    set_property(SOURCE src/core/ResearchIndex.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${MOREAD_TRANSLATION_ROOT}/sentencepiece-0.2.1/src")
+    set_property(SOURCE src/core/ResearchIndex.cpp APPEND PROPERTY COMPILE_DEFINITIONS MOREAD_RESEARCH=1 NOMINMAX)
+    target_link_libraries(moread_core PRIVATE "${MOREAD_TRANSLATION_ROOT}/sp-build/src/sentencepiece.lib")
+endif()
+if(WIN32)
+    target_link_libraries(moread_core PRIVATE sapi ole32)
+endif()
 include(scripts/PdfStudio.cmake)
+
+set(MOREAD_READER_ENABLED OFF CACHE INTERNAL "Isolated reader")
+if(WIN32 AND MSVC)
+    target_compile_definitions(moread_core PUBLIC MOREAD_READER_SANDBOX=1)
+    target_link_libraries(moread_core PRIVATE userenv advapi32)
+    target_sources(moread_core PRIVATE src/core/ReadBookSession.cpp src/core/ReadBookSession.h)
+    add_executable(moread_reader_worker tools/reader_worker.cpp tools/read_book.cpp tools/read_book.h
+        tools/read_organizer.h tools/read_review.h)
+    target_link_libraries(moread_reader_worker PRIVATE moread_core)
+    target_compile_options(moread_reader_worker PRIVATE /utf-8 /bigobj)
+    set_target_properties(moread_reader_worker PROPERTIES AUTOMOC OFF AUTORCC OFF)
+    add_dependencies(MoRead moread_reader_worker)
+    set(MOREAD_READER_ENABLED ON CACHE INTERNAL "Isolated reader")
+endif()
 
 file(GLOB_RECURSE QML_RESOURCES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS
     "qml/*.qml"
@@ -219,6 +320,13 @@ if(UNIX AND NOT ANDROID AND NOT IOS)
     include(scripts/DesktopPackages.cmake)
 endif()
 
+add_executable(moread_sdk tools/extension_sdk.cpp)
+target_link_libraries(moread_sdk PRIVATE moread_core)
+if(MSVC)
+    target_compile_options(moread_sdk PRIVATE /utf-8 /permissive-)
+endif()
+add_dependencies(MoRead moread_sdk)
+
 add_executable(moread_sample_tools EXCLUDE_FROM_ALL tools/sample_tools.cpp)
 target_link_libraries(moread_sample_tools PRIVATE moread_core)
 set_target_properties(moread_sample_tools PROPERTIES WIN32_EXECUTABLE FALSE)
@@ -229,6 +337,9 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
+    add_test(NAME moread_sdk_contract COMMAND moread_sdk check
+        "${CMAKE_CURRENT_SOURCE_DIR}/examples/field-notes.moread.json")
+    set_tests_properties(moread_sdk_contract PROPERTIES LABELS "compatibility;extensions" TIMEOUT 30)
     qt_add_executable(moread_tests
         tests/test_core.cpp
     )
@@ -242,14 +353,22 @@ if(BUILD_TESTING)
     qt_add_executable(moread_regressions tests/test_regressions.cpp)
     target_compile_definitions(moread_regressions PRIVATE MOREAD_SAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/samples")
     target_link_libraries(moread_regressions PRIVATE moread_core Qt6::Test)
+    if(TARGET moread_reader_worker)
+        add_dependencies(moread_tests moread_reader_worker)
+        add_dependencies(moread_regressions moread_reader_worker)
+    endif()
     set_target_properties(moread_regressions PROPERTIES WIN32_EXECUTABLE FALSE)
     if(MSVC)
         target_compile_options(moread_regressions PRIVATE /utf-8)
     endif()
     add_test(NAME moread_regressions COMMAND moread_regressions -o -,txt -o moread_regressions-results.txt,txt)
+    set_tests_properties(moread_tests moread_regressions PROPERTIES LABELS "compatibility;reader;formats" TIMEOUT 600)
 
     function(add_moread_window_test name source)
         qt_add_executable(${name} ${source} tests/ReaderWindowFixture.h src/core/PageItem.h src/core/PageItem.cpp)
+        if(TARGET moread_reader_worker)
+            add_dependencies(${name} moread_reader_worker)
+        endif()
         target_compile_definitions(${name} PRIVATE MOREAD_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
         target_link_libraries(${name} PRIVATE moread_core Qt6::Quick Qt6::QuickControls2 Qt6::Qml Qt6::Test)
         set_target_properties(${name} PROPERTIES WIN32_EXECUTABLE FALSE)
@@ -257,15 +376,76 @@ if(BUILD_TESTING)
             target_compile_options(${name} PRIVATE /utf-8)
         endif()
         add_test(NAME ${name} COMMAND ${name} -o -,txt -o ${name}-results.txt,txt)
-        set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+        set(_test_environment "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+        if(WIN32)
+            # The offscreen plugin uses FreeType and does not enumerate
+            # installed Windows fonts by itself. Avoid rendering tofu samples.
+            file(TO_CMAKE_PATH "$ENV{SystemRoot}/Fonts" _test_fonts)
+            list(APPEND _test_environment "QT_QPA_FONTDIR=${_test_fonts}")
+        endif()
+        set_tests_properties(${name} PROPERTIES ENVIRONMENT "${_test_environment}"
+            LABELS "compatibility;ui" TIMEOUT 600)
     endfunction()
     add_moread_window_test(moread_ui_tests tests/test_ui.cpp)
     add_moread_window_test(moread_editing_tests tests/test_editing.cpp)
     add_moread_window_test(moread_desktop_tests tests/test_desktop.cpp)
     add_moread_window_test(moread_typography_tests tests/test_typography.cpp)
+    if(MOREAD_DOCUMENT_ENABLED)
+        add_moread_window_test(moread_inspection_tests tests/test_inspection.cpp)
+        if(TARGET moread_translate)
+            add_dependencies(moread_inspection_tests moread_translate)
+        endif()
+        set(_document_python "${CMAKE_BINARY_DIR}/document/runtime/python.exe")
+        foreach(_case inspector review_workflows document_policy archive_decision archive_sources)
+            set(_test_name "moread_${_case}")
+            if(_case STREQUAL "inspector")
+                set(_test_name "moread_inspection_formats")
+            endif()
+            add_test(NAME ${_test_name} COMMAND "${_document_python}" -I -B -X utf8
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${_case}.py" -v)
+            set_tests_properties(${_test_name} PROPERTIES LABELS "compatibility;inspection;security" TIMEOUT 600)
+        endforeach()
+        set_property(TEST moread_review_workflows APPEND PROPERTY LABELS "pdf;formats")
+        set_property(TEST moread_inspection_tests APPEND PROPERTY LABELS "inspection;pdf;security;research")
+        if(MOREAD_WEBVIEW_ENABLED)
+            add_test(NAME moread_inspection_native COMMAND moread_inspection_tests
+                nativeSelectionToPublisherAndBack embeddedReturnFromReaderMenu -o -,txt -o moread_inspection_native-results.txt,txt)
+            set_tests_properties(moread_inspection_native PROPERTIES LABELS "compatibility;ui;webview;reader"
+                ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_QUICK_BACKEND=software" TIMEOUT 180 RUN_SERIAL TRUE)
+        endif()
+        if(MOREAD_READER_ENABLED AND MOREAD_COMICS_ENABLED AND MOREAD_HAS_DJVU AND MOREAD_HAS_ARCHIVE)
+            add_executable(moread_corpus_probe tests/corpus_probe.cpp)
+            target_link_libraries(moread_corpus_probe PRIVATE moread_core)
+            target_compile_options(moread_corpus_probe PRIVATE /utf-8 /permissive-)
+            add_dependencies(moread_corpus_probe moread_reader_worker)
+            add_test(NAME moread_corpus COMMAND "${_document_python}" -I -B -X utf8
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compatibility.py"
+                --corpus "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus.json"
+                --root "${CMAKE_CURRENT_SOURCE_DIR}" --probe "$<TARGET_FILE:moread_corpus_probe>")
+            set_tests_properties(moread_corpus PROPERTIES LABELS "compatibility;reader;formats;corpus;security" TIMEOUT 640)
+        endif()
+    endif()
+    if(MOREAD_WEBVIEW_ENABLED)
+        qt_add_executable(moread_publication_tests tests/test_publication.cpp)
+        if(TARGET moread_reader_worker)
+            add_dependencies(moread_publication_tests moread_reader_worker)
+        endif()
+        target_include_directories(moread_publication_tests PRIVATE "${CMAKE_BINARY_DIR}/webview/build/native/include")
+        target_compile_definitions(moread_publication_tests PRIVATE MOREAD_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        target_compile_options(moread_publication_tests PRIVATE /utf-8)
+        target_link_libraries(moread_publication_tests PRIVATE moread_core Qt6::Quick Qt6::QuickControls2 Qt6::Qml Qt6::Test)
+        set_target_properties(moread_publication_tests PROPERTIES WIN32_EXECUTABLE FALSE)
+        add_test(NAME moread_publication_tests COMMAND moread_publication_tests -o -,txt)
+        set_tests_properties(moread_publication_tests PROPERTIES LABELS "compatibility;reader;webview;ui"
+            ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_QUICK_BACKEND=software" TIMEOUT 360 RUN_SERIAL TRUE)
+    endif()
     add_moread_window_test(moread_study_tests tests/test_study.cpp)
     add_moread_window_test(moread_format_tests tests/test_formats.cpp)
     add_moread_window_test(moread_exchange_tests tests/test_exchange.cpp)
+    set_property(TEST moread_desktop_tests APPEND PROPERTY LABELS "extensions;reader")
+    set_property(TEST moread_editing_tests moread_typography_tests moread_ui_tests APPEND PROPERTY LABELS "reader")
+    set_property(TEST moread_study_tests APPEND PROPERTY LABELS "research")
+    set_property(TEST moread_exchange_tests moread_format_tests APPEND PROPERTY LABELS "formats")
     target_compile_definitions(moread_format_tests PRIVATE MOREAD_NATIVE_ROOT="${MOREAD_NATIVE_ROOT}/native")
     if(MOREAD_HAS_DJVU)
         if(MSVC)
@@ -283,9 +463,11 @@ if(BUILD_TESTING)
     endif()
     if(MOREAD_OCR_ENABLED)
         add_moread_window_test(moread_ocr_tests tests/test_ocr.cpp)
+        set_property(TEST moread_ocr_tests APPEND PROPERTY LABELS "ocr;research")
     endif()
     if(MOREAD_HAS_MUPDF)
         add_moread_window_test(moread_pdf_tests tests/test_pdf.cpp)
+        set_property(TEST moread_pdf_tests APPEND PROPERTY LABELS "pdf;security")
         if(TARGET moread_pdf_worker)
             add_dependencies(moread_pdf_tests moread_pdf_worker)
         endif()

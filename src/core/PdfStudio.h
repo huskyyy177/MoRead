@@ -3,10 +3,12 @@
 #include <QProcess>
 #include <QTimer>
 #include <QVariantMap>
+#include <QFile>
 #include <QTemporaryDir>
 #include <memory>
 
 namespace mread {
+class PdfSandbox;
 // A session belongs to exactly one reader tab. The process is created on
 // demand and never receives a password in its command line or environment.
 class PdfStudio final : public QObject
@@ -40,9 +42,13 @@ private:
     void receive();
     void fail(const QString &message, bool fatal = false);
     bool current() const;
-    QString snapshotAsset(const QString &name);
+    void acceptReply(const QJsonObject &reply);
+    std::unique_ptr<PdfSandbox> m_sandbox;
     std::unique_ptr<QProcess> m_worker;
-    std::unique_ptr<QTemporaryDir> m_assets;
+    QFile m_output;
+    QString m_pending;
+    int m_request = 0;
+    bool m_interactive = false;
     std::shared_ptr<QTemporaryDir> m_stage;
     QTimer m_timer;
     QVariantMap m_view;
@@ -56,6 +62,8 @@ private:
 // Used only for a new, private staging file. No partially written document
 // ever replaces an existing destination.
 QString publishPdfCopy(const QString &source, const QString &password, int pages,
-                       const QString &staged, const QString &destination);
+                       const QString &staged, const QString &destination, bool restore = false);
+QString verifyPdfCopy(const QString &source, const QString &password, int pages,
+                      const QString &staged, bool restore);
 QString pdfCopyName(const QString &source, const QString &url);
 } // namespace mread

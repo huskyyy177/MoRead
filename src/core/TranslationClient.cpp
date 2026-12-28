@@ -1,4 +1,6 @@
+#include "core/UiText.h"
 #include "TranslationClient.h"
+#include "InferenceQueue.h"
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QProcess>
@@ -40,32 +42,51 @@ bool TranslationClient::localAvailable()
 
 void TranslationClient::local()
 {
-    if (!localAvailable()) return fail(QStringLiteral("缺少本机模型，请使用带 translation 目录的完整安装包"), false);
+    if (!localAvailable()) return fail(uiTr("缺少本机模型，请使用带 translation 目录的完整安装包"), false);
+    emit progress(uiTr("等待本机翻译…"));
+    InferenceQueue::shared().schedule(this, InferenceQueue::Interactive, [this] { launchLocal(); });
+}
+
+void TranslationClient::launchLocal()
+{
     auto *worker = new QProcess(this);
     m_worker = worker;
     m_translated.clear();
     worker->setWorkingDirectory(runtimePath());
     worker->setProgram(workerPath());
     worker->setArguments({m_toEnglish ? QStringLiteral("zh_en") : QStringLiteral("en_zh")});
+    connect(worker, &QProcess::readyReadStandardOutput, this, [this,worker] {
+        if (m_worker != worker) return;
+        if (worker->bytesAvailable() > (192 << 10)) { worker->kill(); return; }
+        while (worker->canReadLine()) {
+            const auto line = QString::fromUtf8(worker->readLine()).trimmed();
+            if (line.isEmpty() || m_translated.size() >= m_parts.size()) { worker->kill(); return; }
+            m_translated.append(line);
+        }
+        if (m_parts.size() > 1)
+            emit progress(uiTr("本机翻译 · 已完成 %1 / %2 段").arg(m_translated.size()).arg(m_parts.size()));
+    });
     connect(worker, &QProcess::errorOccurred, this, [this, worker](QProcess::ProcessError error) {
         if (m_worker != worker || error != QProcess::FailedToStart) return;
         m_worker.clear();
+        InferenceQueue::shared().release(this);
         worker->deleteLater();
-        fail(QStringLiteral("无法启动翻译组件，请检查安装目录"), false);
+        fail(uiTr("无法启动翻译组件，请检查安装目录"), false);
     });
     connect(worker, &QProcess::finished, this, [this, worker](int code, QProcess::ExitStatus status) {
         worker->deleteLater();
         if (m_worker != worker) return;
         m_worker.clear();
-        auto lines = QString::fromUtf8(worker->readAllStandardOutput()).trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-        if (code != 0 || status != QProcess::NormalExit || lines.size() != m_parts.size())
-            return fail(worker->property("expired").toBool() ? QStringLiteral("本机翻译超时，请缩短选区")
-                         : QStringLiteral("本机模型未能完成翻译（%1）").arg(code), false);
-        const auto name = m_failures.isEmpty() ? (m_toEnglish ? QStringLiteral("本机翻译 · 英语") : QStringLiteral("本机翻译 · 简体中文"))
-                                                : QStringLiteral("在线服务不可用 · 已用本机翻译");
-        auto result = lines.join(m_toEnglish ? QStringLiteral(" ") : QString()).simplified();
+        InferenceQueue::shared().release(this);
+        if (code != 0 || status != QProcess::NormalExit || m_translated.size() != m_parts.size()
+            || !worker->readAllStandardOutput().isEmpty())
+            return fail(worker->property("expired").toBool() ? uiTr("本机翻译超时，请缩短选区")
+                         : uiTr("本机模型未能完成翻译（%1）").arg(code), false);
+        const auto name = m_failures.isEmpty() ? (m_toEnglish ? uiTr("本机翻译 · 英语") : uiTr("本机翻译 · 简体中文"))
+                                                : uiTr("在线服务不可用 · 已用本机翻译");
+        auto result = m_translated.join(m_toEnglish ? QStringLiteral(" ") : QString()).simplified();
         if (result == m_parts.join(QString()).simplified())
-            return fail(QStringLiteral("译文与原文相同，请检查语言方向或选择其他文字"), false);
+            return fail(uiTr("译文与原文相同，请检查语言方向或选择其他文字"), false);
         if (!m_toEnglish) {
             result.replace(QRegularExpression(QStringLiteral("(?<=[\\p{Han}]),\\s*")), QStringLiteral("，"));
             result.replace(QRegularExpression(QStringLiteral("(?<=[\\p{Han}])\\.(?=\\s|$|[\\p{Han}])")), QStringLiteral("。"));
@@ -77,14 +98,15 @@ void TranslationClient::local()
     });
     worker->start();
     if (!m_worker) return;
-    worker->write(m_parts.join(QLatin1Char('\n')).toUtf8());
+    for (const auto &part : std::as_const(m_parts))
+        worker->write(part.simplified().toUtf8() + '\n');
     worker->closeWriteChannel();
-    emit progress(QStringLiteral("本机翻译中 · OPUS-MT"));
+    emit progress(uiTr("本机翻译中 · OPUS-MT"));
 }
 
 QString TranslationClient::serviceName(const QString &service)
 {
-    if (service == u"local") return QStringLiteral("本机翻译");
+    if (service == u"local") return uiTr("本机翻译");
     if (service == u"libre") return QStringLiteral("LibreTranslate");
     if (service == u"google") return QStringLiteral("Google");
     if (service == u"memory") return QStringLiteral("MyMemory");
@@ -136,25 +158,26 @@ QString TranslationClient::parse(const QString &service, const QByteArray &body,
         }
     } else if (service == u"libre") {
         out = obj.value(u"translatedText").toString();
-        if (obj.contains(u"error")) *error = QStringLiteral("自建服务拒绝请求，请检查语言模型和服务配置");
+        if (obj.contains(u"error")) *error = uiTr("自建服务拒绝请求，请检查语言模型和服务配置");
     } else {
         const int status = obj.value(u"responseStatus").toVariant().toInt();
         out = obj.value(u"responseData").toObject().value(u"translatedText").toString();
         if (status == 429 || obj.value(u"quotaFinished").toBool() ||
             out.startsWith(QStringLiteral("MYMEMORY WARNING"), Qt::CaseInsensitive))
-            *error = QStringLiteral("今日额度已用完");
-        else if (status != 200) *error = QStringLiteral("服务未返回可用译文");
+            *error = uiTr("今日额度已用完");
+        else if (status != 200) *error = uiTr("服务未返回可用译文");
         out.replace(QStringLiteral("&quot;"), QStringLiteral("\"")).replace(QStringLiteral("&#39;"), QStringLiteral("'"))
            .replace(QStringLiteral("&lt;"), QStringLiteral("<")).replace(QStringLiteral("&gt;"), QStringLiteral(">"))
            .replace(QStringLiteral("&amp;"), QStringLiteral("&"));
     }
-    if (out.trimmed().isEmpty() && error->isEmpty()) *error = QStringLiteral("返回的译文为空或格式异常");
-    if (out.size() > 16384) *error = QStringLiteral("返回内容过大");
+    if (out.trimmed().isEmpty() && error->isEmpty()) *error = uiTr("返回的译文为空或格式异常");
+    if (out.size() > 16384) *error = uiTr("返回内容过大");
     return error->isEmpty() ? out.trimmed() : QString();
 }
 
 void TranslationClient::cancel()
 {
+    InferenceQueue::shared().release(this);
     if (auto *worker = m_worker.data()) {
         m_worker.clear();
         worker->disconnect(this);
@@ -178,9 +201,9 @@ void TranslationClient::cancel()
 void TranslationClient::start(const QString &query, const QVariantMap &preferences)
 {
     cancel();
-    m_parts = segments(query);
+    m_parts = query.size() <= 4096 ? segments(query.simplified()) : QStringList();
     if (m_parts.isEmpty()) {
-        emit finished(QStringLiteral("无法分割选区，请缩短后再试。"), QStringLiteral("选区无效"), false);
+        emit finished(uiTr("无法分割选区，请缩短后再试。"), uiTr("选区无效"), false);
         return;
     }
     const auto service = preferences.value(QStringLiteral("translationService"), QStringLiteral("auto")).toString();
@@ -217,9 +240,9 @@ void TranslationClient::fail(const QString &message, bool mayRetry)
     }
     QString detail = m_failures.join(QLatin1Char('\n'));
     if (!m_translated.isEmpty())
-        detail.prepend(QStringLiteral("已译 %1 / %2 段\n%3\n\n").arg(m_translated.size()).arg(m_parts.size())
+        detail.prepend(uiTr("已译 %1 / %2 段\n%3\n\n").arg(m_translated.size()).arg(m_parts.size())
                        .arg(m_translated.join(QLatin1Char('\n'))));
-    emit finished(detail + QStringLiteral("\n可切换翻译服务或稍后重试。"), QStringLiteral("翻译未完成"), false);
+    emit finished(detail + uiTr("\n可切换翻译服务或稍后重试。"), uiTr("翻译未完成"), false);
 }
 
 void TranslationClient::next()
@@ -265,33 +288,33 @@ void TranslationClient::next()
         if (m_reply != r) return;
         m_reply.clear();
         const int http = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (http == 429) return fail(QStringLiteral("请求过多或额度已用完（429）"));
-        if (http == 401 || http == 403) return fail(QStringLiteral("服务拒绝访问（%1）").arg(http));
-        if (http >= 300 && http < 400) return fail(QStringLiteral("地址发生了重定向，未转发选区"));
-        if (http >= 400) return fail(QStringLiteral("服务错误（HTTP %1）").arg(http));
-        if (r->property("oversize").toBool()) return fail(QStringLiteral("响应超出限制"));
+        if (http == 429) return fail(uiTr("请求过多或额度已用完（429）"));
+        if (http == 401 || http == 403) return fail(uiTr("服务拒绝访问（%1）").arg(http));
+        if (http >= 300 && http < 400) return fail(uiTr("地址发生了重定向，未转发选区"));
+        if (http >= 400) return fail(uiTr("服务错误（HTTP %1）").arg(http));
+        if (r->property("oversize").toBool()) return fail(uiTr("响应超出限制"));
         switch (r->error()) {
         case QNetworkReply::NoError: break;
         case QNetworkReply::TimeoutError:
-        case QNetworkReply::OperationCanceledError: return fail(QStringLiteral("连接超时"));
-        case QNetworkReply::SslHandshakeFailedError: return fail(QStringLiteral("无法建立安全连接，请检查系统时间和证书"));
-        case QNetworkReply::HostNotFoundError: return fail(QStringLiteral("无法解析服务地址"));
+        case QNetworkReply::OperationCanceledError: return fail(uiTr("连接超时"));
+        case QNetworkReply::SslHandshakeFailedError: return fail(uiTr("无法建立安全连接，请检查系统时间和证书"));
+        case QNetworkReply::HostNotFoundError: return fail(uiTr("无法解析服务地址"));
         case QNetworkReply::ProxyConnectionRefusedError:
-        case QNetworkReply::ProxyAuthenticationRequiredError: return fail(QStringLiteral("系统代理拒绝连接"));
-        default: return fail(QStringLiteral("无法连接服务（%1）").arg(int(r->error())));
+        case QNetworkReply::ProxyAuthenticationRequiredError: return fail(uiTr("系统代理拒绝连接"));
+        default: return fail(uiTr("无法连接服务（%1）").arg(int(r->error())));
         }
         QString error;
         const auto value = parse(service, r->readAll(), &error);
         if (!error.isEmpty()) return fail(error);
         if (value.simplified() == m_parts.at(m_translated.size()).simplified() && value.contains(QRegularExpression(QStringLiteral("[\\p{L}]"))))
-            return fail(QStringLiteral("服务原样返回了选区"));
+            return fail(uiTr("服务原样返回了选区"));
         m_translated.append(value);
         if (m_translated.size() < m_parts.size()) return next();
         const auto result = m_translated.join(m_toEnglish ? QStringLiteral(" ") : QString());
-        const auto status = serviceName(service) + (m_toEnglish ? QStringLiteral(" · 英语") : QStringLiteral(" · 简体中文"))
-            + (m_failures.isEmpty() ? QString() : QStringLiteral(" · 已切换服务"));
+        const auto status = serviceName(service) + (m_toEnglish ? uiTr(" · 英语") : uiTr(" · 简体中文"))
+            + (m_failures.isEmpty() ? QString() : uiTr(" · 已切换服务"));
         emit finished(result, status, true);
     });
-    emit progress(QStringLiteral("%1 · 翻译中 %2 / %3").arg(serviceName(service)).arg(m_translated.size() + 1).arg(m_parts.size()));
+    emit progress(uiTr("%1 · 翻译中 %2 / %3").arg(serviceName(service)).arg(m_translated.size() + 1).arg(m_parts.size()));
 }
 } // namespace mread

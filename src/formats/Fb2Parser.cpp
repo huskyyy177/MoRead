@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "../core/BookData.h"
 #include "../core/HtmlConverter.h"
 #include "../core/TextUtils.h"
@@ -399,16 +400,16 @@ BookData parseFb2(const QString &path)
 {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
-        throw BookLoadError(QStringLiteral("无法打开 FB2 文件"));
+        throw BookLoadError(uiTr("无法打开 FB2 文件"));
     if (f.size() > 150 * 1024 * 1024)
-        throw BookLoadError(QStringLiteral("FB2 文件过大"));
+        throw BookLoadError(uiTr("FB2 文件过大"));
     const QString text = sanitizeXmlForDom(decodeText(f.readAll()));
     QDomDocument doc;
     if (!doc.setContent(text))
-        throw BookLoadError(QStringLiteral("FB2 文件格式有误，无法解析 XML"));
+        throw BookLoadError(uiTr("FB2 文件格式有误，无法解析 XML"));
     const QDomElement root = doc.documentElement();
     if (localTagName(root.tagName()) != QStringLiteral("fictionbook"))
-        throw BookLoadError(QStringLiteral("不是有效的 FB2 文件"));
+        throw BookLoadError(uiTr("不是有效的 FB2 文件"));
 
     BookData book;
     book.format = BookFormat::Fb2;
@@ -624,7 +625,7 @@ BookData parseFb2(const QString &path)
     }
 
     if (book.chapters.isEmpty())
-        throw BookLoadError(QStringLiteral("FB2 文件中没有找到正文"));
+        throw BookLoadError(uiTr("FB2 文件中没有找到正文"));
     if (book.toc.isEmpty()) {
         for (int i = 0; i < book.chapters.size(); ++i) {
             TocEntry e;

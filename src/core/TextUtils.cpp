@@ -342,6 +342,8 @@ QString stripHtml(const QString &html)
     static const QRegularExpression tagRe(QStringLiteral("<[^>]+>"));
     s.remove(tagRe);
     s = decodeEntities(s);
+    static const QRegularExpression controls(QStringLiteral("[\\x{2066}-\\x{2069}\\x{202a}-\\x{202e}]"));
+    s.remove(controls);
     s.replace(QChar(0x00A0), QLatin1Char(' '));
     return s;
 }

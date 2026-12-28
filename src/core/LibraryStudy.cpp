@@ -1,4 +1,7 @@
+#include "core/UiText.h"
 #include "LibraryModel.h"
+#include "BookData.h"
+#include "CitationLookup.h"
 #include "LocalDictionary.h"
 #include "TextUtils.h"
 
@@ -98,13 +101,13 @@ QVariantList LibraryModel::researchEntries(const QString &query, const QString &
                                       .contains(needle, Qt::CaseInsensitive)) continue;
         const int page = row.value(QStringLiteral("page"), -1).toInt();
         const int chapter = row.value(QStringLiteral("chapter"), 0).toInt();
-        auto location = page >= 0 ? QStringLiteral("第 %1 页").arg(page + 1)
-                                  : QStringLiteral("第 %1 章").arg(chapter + 1);
-        if (kind == QStringLiteral("margin")) location = QStringLiteral("全书边注");
-        const auto label = kind == QStringLiteral("highlight") ? QStringLiteral("高亮")
-                        : kind == QStringLiteral("underline") ? QStringLiteral("下划线")
-                        : kind == QStringLiteral("note") ? QStringLiteral("笔记")
-                        : kind == QStringLiteral("ink") ? QStringLiteral("手绘") : QStringLiteral("边注");
+        auto location = page >= 0 ? uiTr("第 %1 页").arg(page + 1)
+                                  : uiTr("第 %1 章").arg(chapter + 1);
+        if (kind == QStringLiteral("margin")) location = uiTr("全书边注");
+        const auto label = kind == QStringLiteral("highlight") ? uiTr("高亮")
+                        : kind == QStringLiteral("underline") ? uiTr("下划线")
+                        : kind == QStringLiteral("note") ? uiTr("笔记")
+                        : kind == QStringLiteral("ink") ? uiTr("手绘") : uiTr("边注");
         row.insert(QStringLiteral("bookId"), q.value(0));
         row.insert(QStringLiteral("title"), title);
         row.insert(QStringLiteral("author"), author);
@@ -120,12 +123,12 @@ QVariantList LibraryModel::researchEntries(const QString &query, const QString &
 QString LibraryModel::exportResearch(const QString &query, const QString &type, const QString &format)
 {
     const auto list = researchEntries(query, type, 0);
-    if (list.isEmpty()) { emit errorOccurred(QStringLiteral("当前筛选没有笔记")); return {}; }
+    if (list.isEmpty()) { emit errorOccurred(uiTr("当前筛选没有笔记")); return {}; }
     const bool json = format == QStringLiteral("json");
     QByteArray data;
     if (json) data = QJsonDocument::fromVariant(list).toJson();
     else {
-        QString text = QStringLiteral("# 墨阅笔记\n\n");
+        QString text = uiTr("# 墨阅笔记\n\n");
         for (const auto &v : list) {
             const auto row = v.toMap();
             auto get = [&](const char *name) { return row.value(QString::fromLatin1(name)).toString(); };
@@ -135,13 +138,13 @@ QString LibraryModel::exportResearch(const QString &query, const QString &type, 
                 text += QStringLiteral("> ") + get("text").replace(QLatin1Char('\n'), QStringLiteral("\n> ")) + QStringLiteral("\n\n");
             if (!get("note").isEmpty()) text += get("note") + QStringLiteral("\n\n");
             if (get("type") == QStringLiteral("ink") || !row.value(QStringLiteral("strokes")).toList().isEmpty())
-                text += QStringLiteral("自带手绘，坐标保存在 JSON 导出中。\n\n");
+                text += uiTr("自带手绘，坐标保存在 JSON 导出中。\n\n");
         }
         data = text.toUtf8();
     }
-    const auto path = writeExport(studyFile(QStringLiteral("读书笔记"), json ? QStringLiteral("json") : QStringLiteral("md")), data);
-    if (path.isEmpty()) emit errorOccurred(QStringLiteral("导出笔记失败"));
-    else emit fileCreated(QStringLiteral("已导出 %1 条笔记").arg(list.size()), path);
+    const auto path = writeExport(studyFile(uiTr("读书笔记"), json ? QStringLiteral("json") : QStringLiteral("md")), data);
+    if (path.isEmpty()) emit errorOccurred(uiTr("导出笔记失败"));
+    else emit fileCreated(uiTr("已导出 %1 条笔记").arg(list.size()), path);
     return path;
 }
 
@@ -153,8 +156,11 @@ QVariantList LibraryModel::citationBooks(const QString &query) const
                                "LEFT JOIN citation_meta c ON c.book_id=b.id ORDER BY b.title,b.id"))) return {};
     while (q.next()) {
         auto row = asMap(q.value(6));
-        for (int i = 0; const auto key : {"id","title","author","publisher","isbn","language"})
-            row.insert(QString::fromLatin1(key), q.value(i++).toString().simplified());
+        for (int i = 0; const auto key : {"id","title","author","publisher","isbn","language"}) {
+            const auto k = QString::fromLatin1(key);
+            const auto original = q.value(i++).toString().simplified();
+            if (k == u"id" || row.value(k).toString().isEmpty()) row.insert(k, original);
+        }
         if (!query.trimmed().isEmpty()) {
             bool match = false;
             for (const auto &v : std::as_const(row))
@@ -166,25 +172,52 @@ QVariantList LibraryModel::citationBooks(const QString &query) const
     return list;
 }
 
+QString LibraryModel::suggestDoi(const QString &id) const
+{
+    const auto index = recordIndexById(id);
+    if (index < 0) return {};
+    const auto &book = m_records.at(index);
+    // Prefer title metadata and the beginning of the paper, never later
+    // bibliography chapters. No file is sent to the lookup service.
+    auto doi = CitationLookup::findDoi(book.title + QLatin1Char(' ') + book.description.left(1000));
+    if (!doi.isEmpty()) return doi;
+    QSqlQuery query(libraryDb());
+    query.prepare(QStringLiteral("SELECT substr(text,1,4096) FROM search_index WHERE book_id=? "
+                                 "AND chapter IN (0,1) AND page<>-1 ORDER BY chapter LIMIT 2"));
+    query.addBindValue(id);
+    if (query.exec()) while (query.next()) {
+        doi = CitationLookup::findDoi(query.value(0).toString());
+        if (!doi.isEmpty()) return doi;
+    }
+    const auto stamp = LibraryStore::ocrRevision(bookFilePath(book));
+    if (!stamp.isEmpty()) return CitationLookup::findDoi(LibraryStore::ocrLayer(id, stamp, 0).text.left(4096));
+    return {};
+}
+
 bool LibraryModel::saveCitation(const QString &id, const QVariantMap &fields)
 {
     QVariantMap data;
-    for (const auto key : {"year", "doi", "journal", "volume", "issue", "pages", "url"}) {
+    const int index = recordIndexById(id);
+    if (index < 0) return false;
+    const auto &book = m_records.at(index);
+    for (const auto key : {"year", "doi", "journal", "volume", "issue", "pages", "url", "title", "author", "publisher"}) {
         const auto name = QString::fromLatin1(key);
         QString value = fields.value(name).toString().simplified().left(1024);
         if (name == QStringLiteral("doi")) value.remove(QRegularExpression(QStringLiteral("^(?:https?://(?:dx\\.)?doi\\.org/|doi:\\s*)"),
                                                                             QRegularExpression::CaseInsensitiveOption));
         if (name == QStringLiteral("year") && !value.isEmpty() && !QRegularExpression(QStringLiteral("^\\d{4}$")).match(value).hasMatch()) {
-            emit errorOccurred(QStringLiteral("请填写四位年份，或留空"));
+            emit errorOccurred(uiTr("请填写四位年份，或留空"));
             return false;
         }
+        if ((name == u"title" && value == book.title) || (name == u"author" && value == book.author)
+            || (name == u"publisher" && value == book.publisher)) continue;
         if (!value.isEmpty()) data.insert(name, value);
     }
     QSqlQuery q(libraryDb());
     q.prepare(QStringLiteral("INSERT OR REPLACE INTO citation_meta(book_id,json) SELECT id,? FROM books WHERE id=?"));
     q.addBindValue(QString::fromUtf8(QJsonDocument::fromVariant(data).toJson(QJsonDocument::Compact)));
     q.addBindValue(id);
-    if (!q.exec() || q.numRowsAffected() != 1) { emit errorOccurred(QStringLiteral("未能保存引用信息")); return false; }
+    if (!q.exec() || q.numRowsAffected() != 1) { emit errorOccurred(uiTr("未能保存引用信息")); return false; }
     emit studyChanged();
     return true;
 }
@@ -252,11 +285,11 @@ QString LibraryModel::exportCitations(const QStringList &ids, const QString &for
             result += QStringLiteral("\n}\n\n");
         }
     }
-    if (!count) { emit errorOccurred(QStringLiteral("请选择要导出的书或文章")); return {}; }
-    const auto path = writeExport(studyFile(QStringLiteral("文献"), json ? QStringLiteral("json") : format),
+    if (!count) { emit errorOccurred(uiTr("请选择要导出的书或文章")); return {}; }
+    const auto path = writeExport(studyFile(uiTr("文献"), json ? QStringLiteral("json") : format),
                                   json ? QJsonDocument(csl).toJson() : result.toUtf8());
-    if (path.isEmpty()) emit errorOccurred(QStringLiteral("导出文献失败"));
-    else emit fileCreated(QStringLiteral("已导出 %1 条引用").arg(count), path);
+    if (path.isEmpty()) emit errorOccurred(uiTr("导出文献失败"));
+    else emit fileCreated(uiTr("已导出 %1 条引用").arg(count), path);
     return path;
 }
 
@@ -292,10 +325,10 @@ QString populateDictionary(QSqlDatabase &db, const QString &path, const QString 
                            const std::stop_token &stop, int &count)
 {
     QFile src(path);
-    if (name.isEmpty() || !src.open(QIODevice::ReadOnly)) return QStringLiteral("无法打开词典文件");
+    if (name.isEmpty() || !src.open(QIODevice::ReadOnly)) return uiTr("无法打开词典文件");
     const auto ext = QFileInfo(src).suffix().toLower();
-    const QString invalid = QStringLiteral("词典格式无法识别，原有词典已保留");
-    const QString failure = QStringLiteral("无法写入词典，请检查书库和磁盘空间");
+    const QString invalid = uiTr("词典格式无法识别，原有词典已保留");
+    const QString failure = uiTr("无法写入词典，请检查书库和磁盘空间");
     QSqlQuery q(db);
     // Stage in a connection-local table so parsing does not lock book progress writes.
     if (!q.exec(QStringLiteral("CREATE TEMP TABLE pending_terms (term TEXT PRIMARY KEY, definition TEXT) WITHOUT ROWID"))
@@ -315,7 +348,7 @@ QString populateDictionary(QSqlDatabase &db, const QString &path, const QString 
         const auto error = importStarDict(path, QString::fromUtf8(src.read(65536)), stop, add);
         if (!error.isEmpty()) return error;
     } else if (ext == QStringLiteral("json")) {
-        if (src.size() > 64 * 1024 * 1024) return QStringLiteral("JSON 词典超过 64 MiB，请使用 TSV");
+        if (src.size() > 64 * 1024 * 1024) return uiTr("JSON 词典超过 64 MiB，请使用 TSV");
         const auto obj = QJsonDocument::fromJson(src.readAll()).object();
         for (auto it = obj.constBegin(); it != obj.constEnd(); ++it)
             if (!it.value().isString() || !add(it.key(), it.value().toString())) return invalid;
@@ -360,7 +393,7 @@ bool LibraryModel::loadDictionary(const QString &filePath)
     const auto dbPath = LibraryStore::databaseFile();
     const auto name = QFileInfo(path).completeBaseName().trimmed();
     m_stopImport = std::stop_source{};
-    m_importStatus = QStringLiteral("正在导入词典 · ") + name;
+    m_importStatus = uiTr("正在导入词典 · ") + name;
     setBusy(true);
     emit importProgressChanged();
     m_tasks.submit(ReadingTasks::Import, [this, path, dbPath, name, token = m_stopImport.get_token()] {
@@ -371,11 +404,11 @@ bool LibraryModel::loadDictionary(const QString &filePath)
             auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
             db.setDatabaseName(dbPath);
             db.setConnectOptions(QStringLiteral("QSQLITE_BUSY_TIMEOUT=3000"));
-            error = db.open() ? populateDictionary(db, path, name, token, count) : QStringLiteral("书库无法打开");
+            error = db.open() ? populateDictionary(db, path, name, token, count) : uiTr("书库无法打开");
             db.close();
         }
         QSqlDatabase::removeDatabase(connection);
-        if (token.stop_requested() && !error.isEmpty()) error = QStringLiteral("已取消词典导入");
+        if (token.stop_requested() && !error.isEmpty()) error = uiTr("已取消词典导入");
         QMetaObject::invokeMethod(this, [this, name, count, error] {
             m_importStatus.clear();
             setBusy(false);
@@ -407,7 +440,7 @@ QString LibraryModel::localDefinition(const QString &word) const
         if (!result.isEmpty()) return result.join(QStringLiteral("\n\n"));
     }
     for (const auto &key : std::as_const(keys)) {
-        if (starterTerms().contains(key)) return QStringLiteral("〔学术常用词〕\n") + starterTerms().value(key);
+        if (starterTerms().contains(key)) return uiTr("〔学术常用词〕\n") + starterTerms().value(key);
         const auto result = englishDefinition(key);
         if (!result.isEmpty()) return result;
     }
@@ -425,12 +458,12 @@ QVariantList LibraryModel::localDictionaries() const
             result.append(QVariantMap{{QStringLiteral("name"), q.value(0)}, {QStringLiteral("count"), q.value(1)}});
     const auto lexicon = dictionaryInfo();
     if (const auto count = lexicon.value(QStringLiteral("heads")).toInt(); count > 0) {
-        result.append(QVariantMap{{QStringLiteral("name"), QStringLiteral("汉英反查 · ECDICT")},
+        result.append(QVariantMap{{QStringLiteral("name"), uiTr("汉英反查 · ECDICT")},
                                   {QStringLiteral("builtin"), true}, {QStringLiteral("count"), lexicon.value(QStringLiteral("reverse"))}});
-        result.append(QVariantMap{{QStringLiteral("name"), QStringLiteral("英汉词典 · ECDICT")},
+        result.append(QVariantMap{{QStringLiteral("name"), uiTr("英汉词典 · ECDICT")},
                                   {QStringLiteral("builtin"), true}, {QStringLiteral("count"), count}});
     }
-    result.append(QVariantMap{{QStringLiteral("name"), QStringLiteral("学术常用词")}, {QStringLiteral("builtin"), true},
+    result.append(QVariantMap{{QStringLiteral("name"), uiTr("学术常用词")}, {QStringLiteral("builtin"), true},
                               {QStringLiteral("count"), int(starterTerms().size())}});
     return result;
 }
@@ -441,7 +474,7 @@ bool LibraryModel::removeDictionary(const QString &name)
     QSqlQuery q(libraryDb());
     q.prepare(QStringLiteral("DELETE FROM dictionaries WHERE name=?"));
     q.addBindValue(name);
-    if (!q.exec() || q.numRowsAffected() <= 0) { emit errorOccurred(QStringLiteral("移除词典失败")); return false; }
+    if (!q.exec() || q.numRowsAffected() <= 0) { emit errorOccurred(uiTr("移除词典失败")); return false; }
     emit studyChanged();
     return true;
 }

@@ -15,7 +15,8 @@ Rectangle {
     readonly property bool rail: library.preferences.compactShelf
     readonly property bool narrow: width < 212
     readonly property bool shortView: height < 660
-    property bool formatsOpen: true
+    property bool formatsOpen: !shortView
+    clip: true
     signal collectionRequested(string key)
     signal formatRequested(string key)
     signal settingsRequested()
@@ -23,8 +24,8 @@ Rectangle {
     color: "#EDECE3"
     readonly property color secondary: "#68776D"
     readonly property var formats: [
-        ["all", "全部格式", "layers"], ["epub", "EPUB", "book_open"], ["pdf", "PDF", "pdf_edit"],
-        ["txt", "TXT", "file_text"], ["kindle", "Kindle 系列", "book_marked"], ["other", "其他格式", "book_copy"]
+        ["all", qsTranslate("MoRead", "全部格式"), "layers"], ["epub", "EPUB", "book_open"], ["pdf", "PDF", "pdf_edit"],
+        ["txt", "TXT", "file_text"], ["kindle", qsTranslate("MoRead", "Kindle 系列"), "book_marked"], ["other", qsTranslate("MoRead", "其他格式"), "book_copy"]
     ]
     Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: "#DCDDD1" }
 
@@ -36,6 +37,12 @@ Rectangle {
         property bool small: false
         implicitHeight: small ? (root.shortView ? 30 : 34) : (root.shortView ? 36 : 42)
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        onActiveFocusChanged: {
+            if (!activeFocus || parent !== nav) return
+            if (y < flick.contentY) flick.contentY = y
+            if (y + height > flick.contentY + flick.height) flick.contentY = y + height - flick.height
+        }
         hoverEnabled: true
         Accessible.name: text
         Accessible.selected: current
@@ -65,6 +72,7 @@ Rectangle {
             Text {
                 visible: !root.rail
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: action.text
                 color: action.current ? (action.small ? Theme.accent : "white") : Theme.inkSoft
                 font { family: Theme.uiFont; pixelSize: action.small ? 13 : 14; weight: action.current ? Font.DemiBold : Font.Medium }
@@ -90,8 +98,9 @@ Rectangle {
         spacing: root.shortView ? 8 : 14
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: root.rail ? 0 : 5
-            spacing: 9
+            Layout.leftMargin: root.rail ? 0 : root.narrow ? 1 : 5
+            Layout.minimumWidth: 0
+            spacing: root.narrow ? 5 : 9
             Rectangle {
                 visible: !root.rail
                 width: 36; height: 36; radius: 11
@@ -102,8 +111,8 @@ Rectangle {
                 visible: !root.rail
                 Layout.fillWidth: true
                 spacing: -1
-                Text { text: "墨阅"; color: Theme.ink; font { family: Theme.displayFont; pixelSize: 23; weight: Font.DemiBold; letterSpacing: 2 } }
-                Text { text: "MoRead"; color: root.secondary; font { family: Theme.uiFont; pixelSize: 11; letterSpacing: 1 } }
+                Text { text: qsTranslate("MoRead", "墨阅"); color: Theme.ink; font { family: Theme.displayFont; pixelSize: Theme.english ? (root.narrow ? 16 : 20) : 23; weight: Font.DemiBold; letterSpacing: Theme.english ? 0 : 2 } }
+                Text { visible: !Theme.english; text: "MoRead"; color: root.secondary; font { family: Theme.uiFont; pixelSize: 11; letterSpacing: 1 } }
             }
             IconButton {
                 objectName: "collapseShelf"
@@ -111,12 +120,14 @@ Rectangle {
                 icon: root.rail ? "chevron_right" : "menu"
                 buttonSize: 34; iconSize: 18; radius: 9
                 hoverBg: Theme.surface; iconColor: root.secondary
-                tooltip: root.rail ? "展开书架侧栏" : "收起书架侧栏"
+                tooltip: root.rail ? qsTranslate("MoRead", "展开书架侧栏") : qsTranslate("MoRead", "收起书架侧栏")
                 onClicked: library.setPreference("compactShelf", !root.rail)
             }
         }
         Flickable {
             id: flick
+            Layout.minimumHeight: 0
+            Layout.minimumWidth: 0
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -131,13 +142,13 @@ Rectangle {
                 Text {
                     visible: !root.rail
                     Layout.leftMargin: 13; Layout.topMargin: root.shortView ? 1 : 8; Layout.bottomMargin: 5
-                    text: "书架"; color: root.secondary
+                    text: qsTranslate("MoRead", "书架"); color: root.secondary
                     font { family: Theme.uiFont; pixelSize: 12; weight: Font.Medium; letterSpacing: 1 }
                 }
                 Repeater {
-                    model: [["all", "全部书籍", "library_big", root.allCount], ["recent", "最近阅读", "clock", root.recentCount],
-                            ["favorites", "我的收藏", "heart", root.favoriteCount], ["reading", "正在读", "book_open", root.readingCount],
-                            ["finished", "已读完", "circle_check", root.finishedCount]]
+                    model: [["all", qsTranslate("MoRead", "全部书籍"), "library_big", root.allCount], ["recent", qsTranslate("MoRead", "最近阅读"), "clock", root.recentCount],
+                            ["favorites", qsTranslate("MoRead", "我的收藏"), "heart", root.favoriteCount], ["reading", qsTranslate("MoRead", "正在读"), "book_open", root.readingCount],
+                            ["finished", qsTranslate("MoRead", "已读完"), "circle_check", root.finishedCount]]
                     delegate: SideAction {
                         required property var modelData
                         objectName: "nav_" + modelData[0]
@@ -151,9 +162,9 @@ Rectangle {
                     visible: !root.rail
                     Layout.fillWidth: true
                     implicitHeight: 27
-                    Accessible.name: "展开或收起格式筛选"
+                    Accessible.name: qsTranslate("MoRead", "展开或收起格式筛选")
                     contentItem: RowLayout {
-                        Text { Layout.leftMargin: 13; Layout.fillWidth: true; text: "文件格式"; color: root.secondary; font { family: Theme.uiFont; pixelSize: 12; weight: Font.Medium } }
+                        Text { Layout.leftMargin: 13; Layout.fillWidth: true; text: qsTranslate("MoRead", "文件格式"); color: root.secondary; font { family: Theme.uiFont; pixelSize: 12; weight: Font.Medium } }
                         Icon { Layout.rightMargin: 13; name: root.formatsOpen ? "chevron_down" : "chevron_right"; size: 16; color: root.secondary }
                     }
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -173,10 +184,11 @@ Rectangle {
         }
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             spacing: 3
             Rectangle { Layout.fillWidth: true; height: 1; color: "#D7DACD"; Layout.bottomMargin: 5 }
-            SideAction { objectName: "shelfDictionary"; glyph: "languages"; text: "词典与翻译"; onClicked: root.dictionaryRequested() }
-            SideAction { objectName: "shelfSettings"; glyph: "settings_2"; text: "设置"; onClicked: root.settingsRequested() }
+            SideAction { objectName: "shelfDictionary"; glyph: "languages"; text: Theme.english ? "Dictionary" : qsTranslate("MoRead", "词典与翻译"); Accessible.name: qsTranslate("MoRead", "词典与翻译"); onClicked: root.dictionaryRequested() }
+            SideAction { objectName: "shelfSettings"; glyph: "settings_2"; text: qsTranslate("MoRead", "设置"); onClicked: root.settingsRequested() }
             Text {
                 visible: !root.rail && root.height > 740
                 Layout.leftMargin: 13

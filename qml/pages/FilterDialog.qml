@@ -25,23 +25,23 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             Text {
-                text: "筛选书架"
+                text: qsTranslate("MoRead", "筛选书架")
                 font { family: Theme.uiFont; pixelSize: 18; weight: Font.DemiBold }
                 color: Theme.ink
             }
             Item { Layout.fillWidth: true }
-            IconButton { icon: "x"; tooltip: "关闭"; buttonSize: 30; onClicked: popup.close() }
+            IconButton { icon: "x"; tooltip: qsTranslate("MoRead", "关闭"); buttonSize: 30; onClicked: popup.close() }
         }
         RowLayout {
             spacing: 8
             PillButton {
-                text: "分类"
+                text: qsTranslate("MoRead", "分类")
                 compact: true
                 primary: !popup.tags
                 onClicked: { popup.tags = false; popup.confirming = "" }
             }
             PillButton {
-                text: "标签"
+                text: qsTranslate("MoRead", "标签")
                 compact: true
                 primary: popup.tags
                 onClicked: { popup.tags = true; popup.confirming = "" }
@@ -50,7 +50,7 @@ Popup {
             PillButton {
                 compact: true
                 primary: false
-                text: "清除筛选"
+                text: qsTranslate("MoRead", "清除筛选")
                 onClicked: { popup.filterRequested("", false); popup.close() }
             }
         }
@@ -95,7 +95,7 @@ Popup {
                     visible: !popup.tags && popup.confirming !== modelData
                     buttonSize: 30
                     icon: "trash"
-                    tooltip: "删除分类，书籍会保留"
+                    tooltip: qsTranslate("MoRead", "删除分类，书籍会保留")
                     iconColor: Theme.muted
                     onClicked: popup.confirming = modelData
                 }
@@ -104,7 +104,7 @@ Popup {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.rightMargin: 6
                     compact: true
-                    text: "确认删除"
+                    text: qsTranslate("MoRead", "确认删除")
                     visible: !popup.tags && popup.confirming === modelData
                     accentColor: Theme.danger
                     onClicked: {
@@ -117,14 +117,14 @@ Popup {
             Text {
                 anchors.centerIn: parent
                 visible: list.count === 0
-                text: popup.tags ? "右键点击图书，可为它添加标签" : "右键点击图书，可为它添加分类"
+                text: popup.tags ? qsTranslate("MoRead", "右键点击图书，可为它添加标签") : qsTranslate("MoRead", "右键点击图书，可为它添加分类")
                 color: Theme.muted
                 font { family: Theme.uiFont; pixelSize: 13 }
             }
         }
         Text {
             Layout.fillWidth: true
-            text: popup.tags ? "点击标签查看相应图书。" : "点击分类查看图书。删除分类不会移除书籍。"
+            text: popup.tags ? qsTranslate("MoRead", "点击标签查看相应图书。") : qsTranslate("MoRead", "点击分类查看图书。删除分类不会移除书籍。")
             wrapMode: Text.Wrap
             color: Theme.muted
             font { family: Theme.uiFont; pixelSize: 12 }

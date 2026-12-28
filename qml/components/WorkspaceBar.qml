@@ -40,7 +40,7 @@ Rectangle {
             objectName: "workspaceShelf"
             active: bar.host.view === "library"
             icon: "library"
-            tooltip: "书架 · 打开另一本书 (Ctrl+T)"
+            tooltip: qsTranslate("MoRead", "书架 · 打开另一本书 (Ctrl+T)")
             onClicked: bar.host.showShelf()
         }
         ListView {
@@ -64,7 +64,7 @@ Rectangle {
                 required property int index
                 readonly property bool chosen: bar.host.view === "reader" && modelData === bar.host.activeTab
                 readonly property bool inPair: bar.host.split && (modelData === bar.host.leftTab || modelData === bar.host.rightTab)
-                readonly property string title: modelData && modelData.engine ? modelData.engine.title || "未打开的图书" : ""
+                readonly property string title: modelData && modelData.engine ? modelData.engine.title || qsTranslate("MoRead", "未打开的图书") : ""
                 objectName: "bookTab_" + index
                 radius: 8
                 height: 34
@@ -105,7 +105,7 @@ Rectangle {
                 Text {
                     anchors.centerIn: symbol
                     visible: tab.inPair
-                    text: tab.modelData === bar.host.leftTab ? "左" : "右"
+                    text: tab.modelData === bar.host.leftTab ? qsTranslate("MoRead", "左") : qsTranslate("MoRead", "右")
                     color: bar.tone
                     font { family: Theme.uiFont; pixelSize: 11; weight: Font.Bold }
                 }
@@ -130,27 +130,27 @@ Rectangle {
                     iconSize: 14
                     icon: "x"
                     objectName: "closeTab_" + tab.index
-                    tooltip: "关闭标签 · " + tab.title
+                    tooltip: qsTranslate("MoRead", "关闭标签 · ") + tab.title
                     onClicked: bar.host.closeTab(tab.modelData)
                 }
             }
         }
         Text {
             visible: !!bar.host.pendingSplit
-            text: "从书架选择右侧图书"
+            text: qsTranslate("MoRead", "从书架选择右侧图书")
             color: bar.tone
             font { family: Theme.uiFont; pixelSize: 12; weight: Font.DemiBold }
         }
         BarButton {
             objectName: "newTab"
             icon: "plus"
-            tooltip: "新标签 · 从书架打开 (Ctrl+T)"
+            tooltip: qsTranslate("MoRead", "新标签 · 从书架打开 (Ctrl+T)")
             onClicked: bar.host.showShelf()
         }
         BarButton {
             visible: bar.host.split && bar.host.view === "reader"
             icon: "exchange"
-            tooltip: "互换左右位置"
+            tooltip: qsTranslate("MoRead", "互换左右位置")
             onClicked: {
                 let left = bar.host.leftTab
                 bar.host.leftTab = bar.host.rightTab
@@ -162,7 +162,7 @@ Rectangle {
             visible: bar.host.split && bar.host.view === "reader"
             objectName: "parallelOptions"
             icon: "languages"
-            tooltip: "双语对照 · 记住对应段落与设置联动方式"
+            tooltip: qsTranslate("MoRead", "双语对照 · 记住对应段落与设置联动方式")
             onClicked: bar.host.openParallel()
         }
         BarButton {
@@ -170,14 +170,14 @@ Rectangle {
             objectName: "syncPanes"
             icon: "link"
             active: bar.host.paired
-            tooltip: active ? "暂停翻页和滚动联动" : "启用翻页和滚动联动"
+            tooltip: active ? qsTranslate("MoRead", "暂停翻页和滚动联动") : qsTranslate("MoRead", "启用翻页和滚动联动")
             onClicked: bar.host.togglePair()
         }
         BarButton {
             objectName: "splitView"
             icon: "columns_2"
             active: bar.host.split || !!bar.host.pendingSplit
-            tooltip: (active ? "结束对照" : "左右分屏对照") + " (Ctrl+\\)"
+            tooltip: (active ? qsTranslate("MoRead", "结束对照") : qsTranslate("MoRead", "左右分屏对照")) + " (Ctrl+\\)"
             onClicked: bar.host.toggleSplit()
         }
     }

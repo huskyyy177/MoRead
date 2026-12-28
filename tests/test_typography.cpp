@@ -1,5 +1,8 @@
 #include "ReaderWindowFixture.h"
 #include "core/FixedPage.h"
+#include "core/PublicationFlow.h"
+#include <QAbstractTextDocumentLayout>
+#include <QTextBlock>
 #ifndef Q_MOC_RUN
 #include "formats/PublicationStyles.h"
 #endif
@@ -58,6 +61,84 @@ private slots:
         QCOMPARE(p.toView(9), 8);
         QCOMPARE(p.toView(9, true), 9);
         QCOMPARE(p.selected(8, 9), QStringLiteral("sqrt(x)"));
+    }
+
+    void balancedPublicationTitle()
+    {
+        const auto input = convertXhtml(QStringLiteral(
+            "<html><head><style>body{text-wrap:balance}p{text-align:center}div{text-wrap-style:pretty}</style></head>"
+            "<body><p>Winter birds along the coast</p><div>Notes from a research station</div></body></html>"),{});
+        QVERIFY(input.ok);
+        QTextDocument doc;
+        doc.setDocumentMargin(0);
+        doc.setHtml(input.html);
+        flow::importRules(&doc);
+        const auto lead = doc.begin();
+        QVERIFY2(flow::rule(lead.blockFormat()) & flow::Balance,qPrintable(input.html));
+        QVERIFY(flow::rule(lead.next().blockFormat()) & flow::Pretty);
+        const auto original = doc.toPlainText();
+        const auto width = QFontMetricsF(doc.defaultFont()).horizontalAdvance(QStringLiteral("Winter birds along the ")) + 1;
+        doc.setPageSize(QSizeF(width,500));
+        doc.documentLayout()->blockBoundingRect(lead);
+        QCOMPARE(lead.layout()->lineCount(),2);
+        const auto tail = lead.layout()->lineAt(1).textLength();
+        flow::balanceLines(&doc);
+        QCOMPARE(doc.toPlainText(),original);
+        QCOMPARE(lead.layout()->lineCount(),2);
+        QVERIFY(lead.layout()->lineAt(1).textLength() > tail);
+        QCOMPARE(lead.blockFormat().leftMargin(),lead.blockFormat().rightMargin());
+    }
+
+    void publicationBreaksAndIsolates()
+    {
+        HtmlConvertOptions opts;
+        opts.imageResolver = [](const QString &) { return QStringLiteral("mread:/figure"); };
+        const auto book = convertXhtml(QStringLiteral(
+            "<html><head><style>body{widows:3;orphans:2}p{margin:0}p.keep{break-inside:avoid;break-after:avoid-page}"
+            "img{float:inline-start;width:54px}p.new{break-before:page;text-align:end}</style></head>"
+            "<body dir='rtl'><p dir='ltr'>Lead<br/>2<br/>3<br/>4<br/>5</p>"
+            "<p class='keep'>Caption<br/>2<br/>3<br/>4</p>"
+            "<p class='new' dir='auto'>سلام <bdi>test-123</bdi> <bdo dir='ltr'>XYZ</bdo>"
+            "<img src='figure.png' alt='Figure'/></p></body></html>"),opts);
+        QVERIFY2(book.ok && book.html.contains(QStringLiteral("float:right")), qPrintable(book.html));
+        QVERIFY(book.html.contains(QStringLiteral("width=\"54\"")));
+        QVERIFY(book.html.contains(QChar(0x2068)) && book.html.contains(QChar(0x202d)));
+        const auto searchable = stripHtml(book.html);
+        QVERIFY(searchable.contains(QStringLiteral("test-123")) && !searchable.contains(QChar(0x2069)));
+        QTextDocument doc;
+        doc.setDocumentMargin(0);
+        doc.setHtml(book.html);
+        flow::importRules(&doc);
+        auto lead = doc.begin(), keep = lead.next(), last = keep.next();
+        const auto policy = flow::rule(keep.blockFormat());
+        QVERIFY2((policy & flow::KeepTogether) && (policy & flow::KeepNext), qPrintable(book.html));
+        QCOMPARE(flow::widows(policy),3);
+        QCOMPARE(flow::orphans(policy),2);
+        QVERIFY(flow::rule(lead.blockFormat()) & flow::ExplicitLtr);
+        QVERIFY(flow::rule(last.blockFormat()) & flow::AlignLeft);
+        QVERIFY(last.blockFormat().pageBreakPolicy().testFlag(QTextFormat::PageBreak_AlwaysBefore));
+        const qreal line = doc.documentLayout()->blockBoundingRect(lead).height() / 5.;
+        doc.setPageSize(QSizeF(320,line * 7.5));
+        flow::refinePages(&doc,doc.pageSize().height());
+        QVERIFY(keep.blockFormat().pageBreakPolicy().testFlag(QTextFormat::PageBreak_AlwaysBefore));
+        QVERIFY(!lead.blockFormat().pageBreakPolicy().testFlag(QTextFormat::PageBreak_AlwaysBefore));
+    }
+
+    void accessibleMixedDirectionText()
+    {
+        const auto name = QStringLiteral("bilingual.html");
+        add(name, QStringLiteral("<html><body dir='rtl'><p>مقال <bdi>ABC-29</bdi> مرحبا</p>"
+            "<p dir='ltr'>מסמך <span style='direction:rtl;unicode-bidi:isolate'>חתול</span> END</p></body></html>"));
+        open(name);
+        const auto plain = pageText();
+        QVERIFY2(plain.contains(QStringLiteral("ABC-29")) && plain.contains(QStringLiteral("חתול")), qPrintable(plain));
+        for (auto c: plain) QVERIFY(!flow::directionControl(c));
+        TextProjection projection;
+        projection.build(QStringLiteral("a\u2066\u202db\u202c\u2069Z"), {}, {{1,{}},{2,{}},{4,{}},{5,{}}});
+        QCOMPARE(projection.text(), QStringLiteral("abZ"));
+        QCOMPARE(projection.selected(3,6),QStringLiteral("b"));
+        QCOMPARE(projection.toView(1),3);
+        QCOMPARE(projection.toView(2,true),4);
     }
 
     void scopedPublisherStyles()

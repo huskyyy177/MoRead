@@ -1,11 +1,13 @@
+#include "core/UiText.h"
 #include "BookLoader.h"
+#include "ReadBookSession.h"
 #include "TextUtils.h"
 
 #include <QBuffer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
-#include <QPdfDocument>
+#include "PdfReadSession.h"
 #include <QSizeF>
 
 namespace mread {
@@ -49,8 +51,8 @@ BookFormat BookLoader::detectFormat(const QString &path, const QByteArray &head)
 
 QByteArray BookLoader::renderPdfCoverData(const QString &path, int maxWidth)
 {
-    QPdfDocument pdf;
-    const auto err = pdf.load(path);
+    PdfReadSession pdf;
+    const auto err = pdf.load(path,{},{},false);
     if (err != QPdfDocument::Error::None || pdf.pageCount() <= 0)
         return QByteArray();
     const QSizeF pt = pdf.pagePointSize(0);
@@ -69,19 +71,24 @@ QByteArray BookLoader::renderPdfCoverData(const QString &path, int maxWidth)
     return out;
 }
 
-BookData BookLoader::load(const QString &path)
+BookData BookLoader::load(const QString &path, const QString &password, const QString &assetFolder, bool allowFonts)
 {
     const QFileInfo fi(path);
     if (!fi.exists() || !fi.isFile())
-        throw BookLoadError(QStringLiteral("找不到文件：%1").arg(path));
+        throw BookLoadError(uiTr("找不到文件：%1").arg(path));
     if (fi.size() == 0)
-        throw BookLoadError(QStringLiteral("文件为空：%1").arg(fi.fileName()));
+        throw BookLoadError(uiTr("文件为空：%1").arg(fi.fileName()));
     // Defensive limit: refuse absurdly large inputs instead of exhausting memory.
     if (fi.size() > 2LL * 1024 * 1024 * 1024)
-        throw BookLoadError(QStringLiteral("文件超过 2 GB，暂时无法打开：%1").arg(fi.fileName()));
+        throw BookLoadError(uiTr("文件超过 2 GB，暂时无法打开：%1").arg(fi.fileName()));
 
     BookFormat fmt = BookLoader::detectFormat(path);
     BookData book;
+#ifdef MOREAD_READER_SANDBOX
+    if (fmt != BookFormat::Unknown && fmt != BookFormat::Pdf && !path.startsWith(u":/")) {
+        book = loadIsolatedBook(path, fmt, password, assetFolder, allowFonts);
+    } else
+#endif
     switch (fmt) {
     case BookFormat::Epub:
         book = parseEpub(path);
@@ -93,10 +100,10 @@ BookData BookLoader::load(const QString &path)
         book = parseFb2(path);
         break;
     case BookFormat::Html:
-        book = parseHtml(path);
+        book = parseHtml(path, assetFolder);
         break;
     case BookFormat::Markdown:
-        book = parseMarkdownBook(path);
+        book = parseMarkdownBook(path, assetFolder);
         break;
     case BookFormat::Docx:
         book = parseDocx(path);
@@ -107,11 +114,11 @@ BookData BookLoader::load(const QString &path)
         book.format = fmt;
         break;
     case BookFormat::Cbz:
-        book = parseCbz(path);
+        book = password.isEmpty() ? parseCbz(path) : parseComicArchive(path, fmt, password);
         break;
     case BookFormat::Cbr:
     case BookFormat::Cb7:
-        book = parseComicArchive(path, fmt);
+        book = parseComicArchive(path, fmt, password);
         break;
     case BookFormat::Djvu:
         book = parseDjvu(path);
@@ -130,21 +137,24 @@ BookData BookLoader::load(const QString &path)
         book.fixedLayout = true;
         book.isPdf = true;
         book.sourcePath = path;
-        QPdfDocument pdf;
-        const auto err = pdf.load(path);
+        PdfReadSession pdf;
+        const auto err = pdf.load(path,{},{},false);
+        book.isolated = pdf.isolated();
         // A locked document is still importable. Metadata and page access
         // become available in the reader once the user supplies the password.
-        if (err == QPdfDocument::Error::IncorrectPassword) {
+        book.recipientPdf = PdfReadSession::requiresRecipient(path, err);
+        if (err == QPdfDocument::Error::IncorrectPassword || book.recipientPdf) {
             book.title = fi.completeBaseName();
             book.author = QStringLiteral("未知作者");
             break;
         }
         if (err == QPdfDocument::Error::UnsupportedSecurityScheme)
-            throw BookLoadError(QStringLiteral("此 PDF 的加密方式暂不受支持"));
+            throw BookLoadError(uiTr("此 PDF 的加密方式暂不受支持"));
+        if (err != QPdfDocument::Error::None && !pdf.nativeError().isEmpty()) throw BookLoadError(pdf.nativeError());
         if (err != QPdfDocument::Error::None)
-            throw BookLoadError(QStringLiteral("无法读取 PDF 文件，请检查文件是否完整"));
+            throw BookLoadError(uiTr("无法读取 PDF 文件，请检查文件是否完整"));
         if (pdf.pageCount() <= 0)
-            throw BookLoadError(QStringLiteral("PDF 文件没有可显示的页面"));
+            throw BookLoadError(uiTr("PDF 文件没有可显示的页面"));
         book.pdfPageCount = pdf.pageCount();
         book.title = pdf.metaData(QPdfDocument::MetaDataField::Title).toString().trimmed();
         if (book.title.isEmpty())
@@ -158,7 +168,7 @@ BookData BookLoader::load(const QString &path)
     case BookFormat::Unknown:
     default:
         throw BookLoadError(
-            QStringLiteral("暂不支持该文件格式：%1").arg(fi.suffix().isEmpty() ? fi.fileName() : fi.suffix()));
+            uiTr("暂不支持该文件格式：%1").arg(fi.suffix().isEmpty() ? fi.fileName() : fi.suffix()));
     }
 
     book.sourcePath = path;
@@ -169,7 +179,7 @@ BookData BookLoader::load(const QString &path)
     if (book.format == BookFormat::Unknown)
         book.format = fmt;
     if (!book.fixedLayout && book.chapters.isEmpty())
-        throw BookLoadError(QStringLiteral("没有找到可显示的正文内容"));
+        throw BookLoadError(uiTr("没有找到可显示的正文内容"));
     return book;
 }
 

@@ -11,8 +11,8 @@ ColumnLayout {
     readonly property bool hasInput: query.text.trim().length > 0
     readonly property bool matched: engine.lookupVisible && engine.lookupQuery === query.text.trim().replace(/\s+/g, " ")
     readonly property bool done: matched && engine.lookupSuccess
-    readonly property string service: ({"auto":"Google，失败后转 MyMemory", "google":"Google 翻译", "memory":"MyMemory",
-                                        "libre":"自建 LibreTranslate"})[library.preferences.translationService]
+    readonly property string service: ({"auto":qsTranslate("MoRead", "Google，失败后转 MyMemory"), "google":qsTranslate("MoRead", "Google 翻译"), "memory":"MyMemory",
+                                        "libre":qsTranslate("MoRead", "自建 LibreTranslate")})[library.preferences.translationService]
     readonly property color ink: tc.text
     readonly property color soft: tc.dark ? Qt.lighter(tc.muted, 1.17) : Qt.darker(tc.muted, 1.18)
     readonly property color surface: tc.dark ? Qt.lighter(tc.paper, 1.2) : Qt.rgba(1,1,1,0.64)
@@ -84,7 +84,7 @@ ColumnLayout {
                 id: query
                 objectName: "lookupInput"
                 textFormat: TextEdit.PlainText
-                placeholderText: "输入单词、短语或句子"
+                placeholderText: qsTranslate("MoRead", "输入单词、短语或句子")
                 Accessible.name: placeholderText
                 color: panel.ink
                 placeholderTextColor: panel.soft
@@ -104,7 +104,7 @@ ColumnLayout {
         IconButton {
             visible: panel.hasInput
             anchors { right: parent.right; top: parent.top; margins: 5 }
-            buttonSize: 24; iconSize: 13; icon: "x"; tooltip: "清空输入"
+            buttonSize: 24; iconSize: 13; icon: "x"; tooltip: qsTranslate("MoRead", "清空输入")
             iconColor: panel.soft; hoverBg: panel.tc.paperEdge
             onClicked: { panel.engine.closeLookup(); query.clear(); query.forceActiveFocus() }
         }
@@ -112,13 +112,13 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
-        ActionButton { objectName: "offlineOnly"; Layout.fillWidth: true; enabled: panel.hasInput; text: "离线查词"; onClicked: panel.search() }
+        ActionButton { objectName: "offlineOnly"; Layout.fillWidth: true; enabled: panel.hasInput; text: qsTranslate("MoRead", "离线查词"); onClicked: panel.search() }
         ActionButton {
             Layout.fillWidth: true
             objectName: "translateLocal"
             visible: panel.localModel
             enabled: panel.hasInput && !panel.engine.lookupLoading
-            text: "本机翻译"
+            text: qsTranslate("MoRead", "本机翻译")
             onClicked: { Qt.inputMethod.commit(); panel.engine.translateLocal(query.text) }
         }
         ActionButton {
@@ -126,7 +126,7 @@ ColumnLayout {
             objectName: "translateNow"
             enabled: panel.hasInput
             primary: true
-            text: panel.engine.lookupLoading ? "取消翻译" : panel.engine.allowNetwork ? "联网翻译" : "单次翻译"
+            text: panel.engine.lookupLoading ? qsTranslate("MoRead", "取消翻译") : panel.engine.allowNetwork ? qsTranslate("MoRead", "联网翻译") : qsTranslate("MoRead", "单次翻译")
             onClicked: { if (panel.engine.lookupLoading) panel.engine.closeLookup(); else panel.translate() }
         }
     }
@@ -134,11 +134,11 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 6
         Icon { size: 14; name: "languages"; color: panel.soft }
-        Caption { text: "联网服务  ·  " + panel.service }
+        Caption { text: qsTranslate("MoRead", "联网服务  ·  ") + panel.service }
         IconButton {
             buttonSize: 24; iconSize: 15; icon: "sliders_horizontal"
             iconColor: panel.soft; hoverBg: panel.tc.paperEdge
-            tooltip: "翻译服务、方向与超时"
+            tooltip: qsTranslate("MoRead", "翻译服务、方向与超时")
             onClicked: panel.settingsRequested()
         }
     }
@@ -153,11 +153,11 @@ ColumnLayout {
         }
         IconButton {
             visible: panel.done
-            icon: "copy"; iconSize: 15; buttonSize: 26; tooltip: "复制结果"
+            icon: "copy"; iconSize: 15; buttonSize: 26; tooltip: qsTranslate("MoRead", "复制结果")
             iconColor: panel.soft; hoverBg: panel.tc.paperEdge
             onClicked: { answer.selectAll(); answer.copy(); answer.deselect(); copyHint.restart() }
         }
-        Caption { Layout.fillWidth: false; visible: copyHint.running; text: "已复制" }
+        Caption { Layout.fillWidth: false; visible: copyHint.running; text: qsTranslate("MoRead", "已复制") }
         Timer { id: copyHint; interval: 1200 }
     }
     ScrollView {
@@ -174,7 +174,7 @@ ColumnLayout {
             selectByMouse: true
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
-            text: panel.matched ? panel.engine.lookupResult : "回车查本地词典，Ctrl+回车翻译。\n\n仅联网翻译会发送输入内容。本机翻译支持中文和英语。"
+            text: panel.matched ? panel.engine.lookupResult : qsTranslate("MoRead", "回车查本地词典，Ctrl+回车翻译。\n\n仅联网翻译会发送输入内容。本机翻译支持中文和英语。")
             color: panel.matched ? panel.ink : panel.soft
             font { family: Theme.uiFont; pixelSize: panel.matched ? library.preferences.marginFont : 13 }
             background: null
@@ -187,7 +187,7 @@ ColumnLayout {
         objectName: "insertLookup"
         Layout.fillWidth: true
         visible: panel.done
-        text: "记入本书边注"
+        text: qsTranslate("MoRead", "记入本书边注")
         onClicked: panel.insertRequested()
     }
 }

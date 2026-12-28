@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "ZipArchive.h"
 #include "TextUtils.h"
 
@@ -23,7 +24,7 @@ bool ZipArchive::open(const QString &filePath, QString *error)
     auto file = QSharedPointer<QFile>::create(filePath);
     if (!file->open(QIODevice::ReadOnly)) {
         if (error)
-            *error = QStringLiteral("无法打开文件：%1").arg(file->errorString());
+            *error = uiTr("无法打开文件：%1").arg(file->errorString());
         return false;
     }
     const qint64 length = file->size();
@@ -35,7 +36,7 @@ bool ZipArchive::open(const QString &filePath, QString *error)
         }
         if (length > qint64(kMaxEntrySize)) {
             if (error)
-                *error = QStringLiteral("无法映射大型 ZIP 文件");
+                *error = uiTr("无法映射大型 ZIP 文件");
             return false;
         }
     }
@@ -55,14 +56,14 @@ bool ZipArchive::parseDirectory(QString *error)
     const QByteArray &data = m_data;
     auto invalid = [&] {
         if (error)
-            *error = QStringLiteral("ZIP 目录损坏或不完整");
+            *error = uiTr("ZIP 目录损坏或不完整");
         m_entries.clear();
         m_foldedNames.clear();
         return false;
     };
     if (data.size() < 22) {
         if (error)
-            *error = QStringLiteral("不是有效的 ZIP/EPUB 文件（文件过小）");
+            *error = uiTr("不是有效的 ZIP/EPUB 文件（文件过小）");
         return false;
     }
 
@@ -81,7 +82,7 @@ bool ZipArchive::parseDirectory(QString *error)
     }
     if (eocd < 0) {
         if (error)
-            *error = QStringLiteral("不是有效的 ZIP/EPUB 文件（找不到中央目录）");
+            *error = uiTr("不是有效的 ZIP/EPUB 文件（找不到中央目录）");
         return false;
     }
 
@@ -171,7 +172,7 @@ bool ZipArchive::parseDirectory(QString *error)
 
     m_valid = !m_entries.isEmpty();
     if (!m_valid && error)
-        *error = QStringLiteral("ZIP 压缩包为空");
+        *error = uiTr("ZIP 压缩包为空");
     return m_valid;
 }
 

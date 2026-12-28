@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "CatalogClient.h"
 #include "BookData.h"
 #include "HtmlConverter.h"
@@ -74,9 +75,9 @@ QVariantList CatalogClient::parseCatalog(const QByteArray &body, const QUrl &bas
         const bool navigation = folder || next || rel == QStringLiteral("up")
             || (rel != QStringLiteral("self") && (mime.contains(QStringLiteral("atom+xml")) || mime.contains(QStringLiteral("opds+json"))));
         if (!search && !(acquisition && !ext.isEmpty()) && !navigation) return;
-        if (next) title = QStringLiteral("下一页");
-        if (rel == QStringLiteral("up")) title = QStringLiteral("上级目录");
-        if (search) title = QStringLiteral("在此目录检索");
+        if (next) title = uiTr("下一页");
+        if (rel == QStringLiteral("up")) title = uiTr("上级目录");
+        if (search) title = uiTr("在此目录检索");
         if (title.isEmpty()) title = url.fileName();
         if (title.isEmpty()) title = url.host();
         const auto action = search ? QStringLiteral("search") : acquisition && !ext.isEmpty()
@@ -90,7 +91,7 @@ QVariantList CatalogClient::parseCatalog(const QByteArray &body, const QUrl &bas
     };
     if (body.trimmed().startsWith('{') && !dav) {
         const auto root = QJsonDocument::fromJson(body).object();
-        if (root.isEmpty()) { *error = QStringLiteral("无法解析 OPDS 2 目录"); return {}; }
+        if (root.isEmpty()) { *error = uiTr("无法解析 OPDS 2 目录"); return {}; }
         const auto link = [&](const QJsonObject &obj, QString title, QString author, bool navigation) {
             const auto v = obj.value(QStringLiteral("rel"));
             QString rel = v.toString();
@@ -117,13 +118,13 @@ QVariantList CatalogClient::parseCatalog(const QByteArray &body, const QUrl &bas
     } else {
         QDomDocument doc;
         if (body.contains("<!DOCTYPE") || !doc.setContent(body)) {
-            *error = QStringLiteral("服务器未返回可读的目录文档");
+            *error = uiTr("服务器未返回可读的目录文档");
             return {};
         }
         const auto root = doc.documentElement();
         const auto rootName = localTagName(root.tagName()).toLower();
         if (rootName != (dav ? QStringLiteral("multistatus") : QStringLiteral("feed"))) {
-            *error = dav ? QStringLiteral("请输入 WebDAV 文件夹地址") : QStringLiteral("请输入 OPDS 目录地址");
+            *error = dav ? uiTr("请输入 WebDAV 文件夹地址") : uiTr("请输入 OPDS 目录地址");
             return {};
         }
         for (auto e = root.firstChildElement(); !e.isNull(); e = e.nextSiblingElement()) {

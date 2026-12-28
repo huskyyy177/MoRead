@@ -58,20 +58,68 @@ QString cssColor(const QString &spec)
     return color.name(color.alpha() == 255 ? QColor::HexRgb : QColor::HexArgb);
 }
 
-QString variables(QString text, const QMap<QString, QString> &env)
+// Parse a function without splitting commas inside var(), rgb(), or quoted
+// strings. A malformed expression must never consume the next declaration.
+qsizetype endOfFunction(QStringView text, qsizetype open)
 {
-    static const QRegularExpression var(uR"(var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\))"_s);
-    for (int i = 0; i < 16 && text.contains(u"var("); ++i) {
-        auto match = var.match(text);
-        if (!match.hasMatch()) return {};
-        const auto name = match.captured(1);
-        auto replacement = env.value(name);
-        if (replacement.isEmpty() || replacement.contains(u"var("_s + name))
-            replacement = match.captured(2).trimmed();
-        if (replacement.isEmpty() || replacement.size() > 1024) return {};
-        text.replace(match.capturedStart(), match.capturedLength(), replacement);
+    int depth = 1;
+    QChar quote;
+    for (qsizetype i = open + 1; i < text.size(); ++i) {
+        const auto c = text[i];
+        if (c == u'\\') { ++i; continue; }
+        if (!quote.isNull()) {
+            if (c == quote) quote = {};
+        } else if (c == u'\'' || c == u'"') quote = c;
+        else if (c == u'(') ++depth;
+        else if (c == u')' && !--depth) return i;
     }
-    return text.contains(u"var(") ? QString() : text;
+    return -1;
+}
+
+QString variables(QStringView input, const QMap<QString, QString> &env)
+{
+    QSet<QString> active;
+    int budget = 96;
+    auto resolve = [&](auto &&self, QStringView text) -> QString {
+        if (--budget < 0 || text.size() > 4096 || active.size() > 16) return {};
+        QString result;
+        QChar quote;
+        qsizetype begin = 0;
+        for (qsizetype i = 0; i < text.size(); ++i) {
+            const auto c = text[i];
+            if (c == u'\\') { ++i; continue; }
+            if (!quote.isNull()) {
+                if (c == quote) quote = {};
+                continue;
+            }
+            if (c == u'\'' || c == u'"') { quote = c; continue; }
+            if (c != u'v' || !text.mid(i).startsWith(u"var(")) continue;
+            const auto end = endOfFunction(text, i+3);
+            if (end < 0) return {};
+            const auto args = text.mid(i+4, end-i-4);
+            const auto comma = args.indexOf(u',');
+            const auto name = args.left(comma < 0 ? args.size() : comma).trimmed().toString();
+            if (!name.startsWith(u"--") || name.size() == 2) return {};
+            QString replacement;
+            const auto found = env.constFind(name);
+            if (found != env.cend() && !active.contains(name)) {
+                active.insert(name);
+                replacement = self(self, QStringView(found.value()));
+                active.remove(name);
+            }
+            if (replacement.isEmpty() && comma >= 0)
+                replacement = self(self, args.mid(comma+1).trimmed());
+            if (replacement.isEmpty()) return {};
+            result += text.mid(begin,i-begin);
+            result += replacement;
+            if (result.size() > 4096) return {};
+            i = end;
+            begin = end+1;
+        }
+        result += text.mid(begin);
+        return result.size() <= 4096 ? result : QString();
+    };
+    return resolve(resolve, input);
 }
 } // namespace
 
@@ -153,8 +201,8 @@ CssProps CssLite::parseDeclarations(const QString &declarations)
             insert(u"line-height"_s, match.captured(3).isEmpty() ? u"normal"_s : match.captured(3).toLower());
             insert(u"font-family"_s, match.captured(4));
         } else if (key == u"margin" || key == u"padding") {
-            const auto parts = value.simplified().split(u' ');
-            if (parts.size() > 4) continue;
+            const auto parts = separate(value, u' ');
+            if (parts.isEmpty() || parts.size() > 4) continue;
             insert(key + u"-top"_s, parts.at(0));
             insert(key + u"-right"_s, parts.value(1, parts.at(0)));
             insert(key + u"-bottom"_s, parts.value(2, parts.at(0)));
@@ -182,11 +230,24 @@ QString CssLite::reflowValue(const QString &property, const QString &value)
         static const QRegularExpression names(QStringLiteral(R"(^[\p{L}\d _,'"-]{1,140}$)"));
         return names.match(value).hasMatch() ? value : QString();
     }
+    if (property == u"text-wrap" || property == u"text-wrap-style")
+        return value == u"balance" || value == u"pretty" || value == u"auto" || value == u"wrap" ? value : QString();
+    if (property == u"widows" || property == u"orphans") {
+        bool ok = false;
+        int count = value.toInt(&ok);
+        return ok && count > 0 ? QString::number(qMin(15, count)) : QString();
+    }
+    if (property == u"break-inside" || property == u"page-break-inside")
+        return value == u"avoid" || value == u"avoid-page" || value == u"auto" ? value : QString();
+    if (property == u"float")
+        return value == u"left" || value == u"right" || value == u"inline-start" || value == u"inline-end" ? value : QString();
     if (!allowed.contains(property)) return {};
     static const QRegularExpression token(QStringLiteral(R"(^(?:[a-z-]+(?: [a-z-]+)?|[-+]?(?:\d{1,4}(?:\.\d{1,4})?|\.\d{1,4})(?:px|em|rem|pt|%)?)$)"));
     if (!token.match(value).hasMatch()) return {};
     QString v = value;
-    if (v == QStringLiteral("page")) v = QStringLiteral("always");
+    if (property.contains(QStringLiteral("break-")) &&
+        (v == u"page" || v == u"left" || v == u"right" || v == u"recto" || v == u"verso"))
+        v = QStringLiteral("always");
     if (v.endsWith(QStringLiteral("em"))) {
         const qreal factor = v.chopped(v.endsWith(QStringLiteral("rem")) ? 3 : 2).toDouble();
         if (property == QStringLiteral("font-size") || property == QStringLiteral("line-height"))
@@ -228,15 +289,88 @@ void CssLite::parse(const QString &cssText)
     });
 }
 
-void CssLite::parseRules(const QString &css, int depth)
+bool CssLite::Selector::parse(QStringView rest, qint64 &weight, int depth)
 {
-    if (depth > 8) return;
+    if (depth > 8 || rest.isEmpty() || rest.size() > 4096) return false;
+    static constexpr qint64 classWeight = 1LL << 20;
+    static constexpr qint64 idWeight = 1LL << 40;
     static const QRegularExpression tagName(uR"(^([\p{L}_-][\p{L}\p{N}_-]*|\*))"_s);
     static const QRegularExpression idOrClass(uR"(^([.#])([\p{L}\p{N}_-]+))"_s);
     static const QRegularExpression attribute(
         uR"re(^\[\s*([\w:|-]+?)\s*(?:([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))\s*([iIsS])?)?\s*\])re"_s);
     static const QRegularExpression pseudo(
-        uR"(^:(first-child|last-child|only-child|first-of-type|last-of-type|only-of-type|empty|root|link|nth-child|nth-of-type|lang|dir|not)(?:\(([^()]*)\))?)"_s);
+        uR"(^:(first-child|last-child|only-child|first-of-type|last-of-type|only-of-type|empty|root|link|nth-child|nth-of-type|nth-last-child|nth-last-of-type|lang|dir|not|is|where)\b)"_s,
+        QRegularExpression::CaseInsensitiveOption);
+    const auto name = tagName.matchView(rest);
+    if (name.hasMatch()) {
+        if (name.captured(1) != u"*") {
+            tag = name.captured(1).toLower();
+            ++weight;
+        }
+        rest = rest.mid(name.capturedLength());
+    }
+    while (!rest.isEmpty()) {
+        if (const auto m = idOrClass.matchView(rest); m.hasMatch()) {
+            if (m.captured(1) == u"#") {
+                if (!id.isEmpty() && id != m.captured(2)) return false;
+                id = m.captured(2);
+                weight += idWeight;
+            } else {
+                classes.append(m.captured(2).toLower());
+                weight += classWeight;
+            }
+            rest = rest.mid(m.capturedLength());
+        } else if (const auto a = attribute.matchView(rest); a.hasMatch()) {
+            auto key = a.captured(1);
+            key.replace(u'|', u':');
+            tests.append({key, a.captured(2), a.captured(3) + a.captured(4) + a.captured(5),
+                          a.captured(6).toLower() == u"i"});
+            weight += classWeight;
+            rest = rest.mid(a.capturedLength());
+        } else if (const auto test = pseudo.matchView(rest); test.hasMatch()) {
+            const auto op = test.captured(1).toLower();
+            rest = rest.mid(test.capturedLength());
+            const bool list = op == u"is" || op == u"where" || op == u"not";
+            QStringView argument;
+            if (list || op.startsWith(u"nth-") || op == u"lang" || op == u"dir") {
+                if (!rest.startsWith(u'(')) return false;
+                const auto end = endOfFunction(rest, 0);
+                if (end < 0) return false;
+                argument = rest.mid(1, end-1).trimmed();
+                if (argument.isEmpty()) return false;
+                rest = rest.mid(end+1);
+            }
+            if (list) {
+                Group group;
+                group.negate = op == u"not";
+                qint64 strongest = 0;
+                for (const auto &part : separate(argument, u',')) {
+                    Selector alternative;
+                    qint64 specificity = 0;
+                    if (!alternative.parse(part, specificity, depth+1)) {
+                        if (group.negate) return false;
+                        continue; // :is and :where use forgiving selector lists
+                    }
+                    group.options.append(std::move(alternative));
+                    strongest = qMax(strongest, specificity);
+                }
+                if (group.options.isEmpty()) return false;
+                groups.append(std::move(group));
+                if (op != u"where") weight += strongest;
+            } else {
+                if (op == u"lang" && argument.size() >= 2 && argument.front() == argument.back()
+                    && (argument.front() == u'"' || argument.front() == u'\'')) argument = argument.sliced(1,argument.size()-2);
+                tests.append({op, u":"_s, argument.toString()});
+                weight += classWeight;
+            }
+        } else return false;
+    }
+    return true;
+}
+
+void CssLite::parseRules(const QString &css, int depth)
+{
+    if (depth > 8) return;
     for (qsizetype pos = 0; pos < css.size();) {
         const auto open = css.indexOf(u'{', pos);
         if (open < 0) break;
@@ -291,41 +425,7 @@ void CssLite::parseRules(const QString &css, int depth)
                 Selector s;
                 s.combinator = combinator;
                 combinator = {};
-                QStringView rest(part);
-                const auto name = tagName.matchView(rest);
-                if (name.hasMatch()) {
-                    if (name.captured(1) != u"*") {
-                        s.tag = name.captured(1).toLower();
-                        ++rule.specificity;
-                    }
-                    rest = rest.mid(name.capturedLength());
-                }
-                while (!rest.isEmpty()) {
-                    if (const auto m = idOrClass.matchView(rest); m.hasMatch()) {
-                        if (m.captured(1) == u"#") {
-                            s.id = m.captured(2);
-                            rule.specificity += 10000;
-                        } else {
-                            s.classes.append(m.captured(2).toLower());
-                            rule.specificity += 100;
-                        }
-                        rest = rest.mid(m.capturedLength());
-                    } else if (const auto a = attribute.matchView(rest); a.hasMatch()) {
-                        auto key = a.captured(1);
-                        key.replace(u'|', u':');
-                        s.tests.append({key, a.captured(2), a.captured(3) + a.captured(4) + a.captured(5),
-                                        a.captured(6).toLower() == u"i"});
-                        rule.specificity += 100;
-                        rest = rest.mid(a.capturedLength());
-                    } else if (const auto test = pseudo.matchView(rest); test.hasMatch()) {
-                        s.tests.append({test.captured(1), u":"_s, test.captured(2).trimmed()});
-                        rule.specificity += 100;
-                        rest = rest.mid(test.capturedLength());
-                    } else {
-                        valid = false;
-                        break;
-                    }
-                }
+                if (!s.parse(part,rule.specificity)) { valid = false; break; }
                 rule.chain.append(s);
             }
             if (valid && combinator.isNull() && !rule.chain.isEmpty()) m_rules.append(rule);
@@ -365,6 +465,12 @@ bool CssLite::Selector::matches(const QString &tagName, const QString &elementId
     if ((!tag.isEmpty() && tag != tagName) || (!id.isEmpty() && id != elementId)) return false;
     for (const auto &cls : classes)
         if (!classNames.contains(cls)) return false;
+    for (const auto &group : groups) {
+        const auto matched = std::any_of(group.options.cbegin(), group.options.cend(), [&](const Selector &option) {
+            return option.matches(tagName, elementId, classNames, element);
+        });
+        if (matched == group.negate) return false;
+    }
     if (!tests.isEmpty() && element.isNull()) return false;
     for (const auto &[name, op, v, insensitive] : tests) {
         if (op != u":") {
@@ -390,18 +496,17 @@ bool CssLite::Selector::matches(const QString &tagName, const QString &elementId
             for (auto el = element; !el.isNull() && value.isEmpty(); el = el.parentNode().toElement())
                 value = el.attribute(name, el.attribute(u"xml:"_s + name));
             if (v.isEmpty() || (value.compare(v, Qt::CaseInsensitive) && !value.startsWith(v + u'-', Qt::CaseInsensitive))) return false;
-        } else if (name == u"not") {
-            static const QRegularExpression single(uR"(^[.#]?[\p{L}\p{N}_-]+$)"_s);
-            if (!single.match(v).hasMatch()) return false;
-            if (v.startsWith(u'.') ? classNames.contains(v.mid(1).toLower())
-                                   : v.startsWith(u'#') ? elementId == v.mid(1) : tagName == v.toLower()) return false;
         } else {
             const auto filter = name.endsWith(u"-of-type") ? element.tagName() : QString();
             if ((name.startsWith(u"first-") || name.startsWith(u"only-")) && !element.previousSiblingElement(filter).isNull()) return false;
             if ((name.startsWith(u"last-") || name.startsWith(u"only-")) && !element.nextSiblingElement(filter).isNull()) return false;
             if (name.startsWith(u"nth-")) {
                 int index = 1;
-                for (auto e = element.previousSiblingElement(filter); !e.isNull(); e = e.previousSiblingElement(filter)) ++index;
+                const bool reverse = name.startsWith(u"nth-last-");
+                auto neighbour = [&](const QDomElement &e) {
+                    return reverse ? e.nextSiblingElement(filter) : e.previousSiblingElement(filter);
+                };
+                for (auto e = neighbour(element); !e.isNull(); e = neighbour(e)) ++index;
                 if (!nth(v, index)) return false;
             }
         }

@@ -1,5 +1,6 @@
 #include "HtmlConverter.h"
 #include "InlineTypesetter.h"
+#include "PublicationFlow.h"
 #include "TextUtils.h"
 
 #include <QDomDocument>
@@ -135,7 +136,10 @@ struct InlineFmt {
     QString href;
     QMap<QString, QString> inlineStyles;
     QMap<QString, QString> blockStyles;
-    QString direction;
+    QString direction, alignment;
+    QString floatSide;
+    int imageWidth = 0, imageHeight = 0;
+    QString bidiOpen, bidiClose;
     QString classes;
     QString id;
     bool bold = false;
@@ -152,7 +156,7 @@ struct InlineFmt {
 
 QString formatOpen(const InlineFmt &f)
 {
-    QString s;
+    QString s = f.bidiOpen;
     if (!f.inlineStyles.isEmpty()) {
         QStringList rules;
         for (auto it = f.inlineStyles.cbegin(); it != f.inlineStyles.cend(); ++it)
@@ -198,7 +202,7 @@ QString formatClose(const InlineFmt &f)
     if (!f.href.isEmpty())
         s += QStringLiteral("</a>");
     if (!f.inlineStyles.isEmpty()) s += QStringLiteral("</span>");
-    return s;
+    return s + f.bidiClose;
 }
 
 QString styleAttr(const InlineFmt &fmt)
@@ -215,7 +219,29 @@ QString styleAttr(const InlineFmt &fmt)
     if (marginRight > 0)
         parts.append(QStringLiteral("margin-right:%1px").arg(marginRight));
     for (auto it = fmt.blockStyles.cbegin(); it != fmt.blockStyles.cend(); ++it)
-        parts << it.key() + QLatin1Char(':') + it.value();
+        if (it.key() != u"text-wrap" && it.key() != u"text-wrap-style")
+            parts << it.key() + QLatin1Char(':') + it.value();
+    int state = 0;
+    const auto wrap = fmt.blockStyles.value(QStringLiteral("text-wrap-style"),
+                                             fmt.blockStyles.value(QStringLiteral("text-wrap")));
+    if (wrap == u"balance") state |= flow::Balance;
+    if (wrap == u"pretty") state |= flow::Pretty;
+    const auto avoid = [&](const char *name) {
+        const auto value = fmt.blockStyles.value(QString::fromLatin1(name));
+        return value == u"avoid" || value == u"avoid-page";
+    };
+    if (avoid("page-break-inside")) state |= flow::KeepTogether;
+    if (avoid("page-break-after")) state |= flow::KeepNext;
+    if (avoid("page-break-before")) state |= flow::KeepPrevious;
+    state |= (fmt.blockStyles.value(QStringLiteral("widows")).toInt() & 15) << 8;
+    state |= (fmt.blockStyles.value(QStringLiteral("orphans")).toInt() & 15) << 12;
+    const bool rtl = fmt.direction == u"rtl";
+    if (rtl) state |= flow::ExplicitRtl;
+    if (fmt.direction == u"ltr") state |= flow::ExplicitLtr;
+    if (fmt.alignment == u"justify") state |= flow::Justify;
+    if (fmt.alignment == u"left" || fmt.alignment == (rtl ? u"end" : u"start")) state |= flow::AlignLeft;
+    if (fmt.alignment == u"right" || fmt.alignment == (rtl ? u"start" : u"end")) state |= flow::AlignRight;
+    if (state) parts << QStringLiteral("-qt-user-state:%1").arg(flow::marker | state);
     QString attrs;
     if (!fmt.classes.isEmpty()) attrs += QStringLiteral(" class=\"%1\"").arg(fmt.classes.toHtmlEscaped());
     if (!fmt.id.isEmpty()) attrs += QStringLiteral(" id=\"%1\"").arg(fmt.id.toHtmlEscaped());
@@ -453,7 +479,11 @@ private:
         if (url.isEmpty())
             return;
         ensureBlock(fmt);
-        m_blockContent += formatOpen(fmt) + QStringLiteral("<img src=\"%1\" />").arg(url.toHtmlEscaped()) + formatClose(fmt);
+        QString extra;
+        if (!fmt.floatSide.isEmpty()) extra += QStringLiteral(" style=\"float:%1\"").arg(fmt.floatSide);
+        if (fmt.imageWidth) extra += QStringLiteral(" width=\"%1\"").arg(fmt.imageWidth);
+        if (fmt.imageHeight) extra += QStringLiteral(" height=\"%1\"").arg(fmt.imageHeight);
+        m_blockContent += formatOpen(fmt) + QStringLiteral("<img src=\"%1\"%2 />").arg(url.toHtmlEscaped(), extra) + formatClose(fmt);
         m_pendingSpace = false;
     }
 
@@ -461,6 +491,46 @@ private:
     {
         const QString id = attrOf(el, QStringLiteral("id"));
         const auto merged = m_css.propsFor(tag, id, classListOf(el), el);
+        auto direction = attrOf(el, QStringLiteral("dir")).toLower();
+        const auto cssDirection = merged.values.value(QStringLiteral("direction"));
+        if (cssDirection == u"rtl" || cssDirection == u"ltr") direction = cssDirection;
+        if (direction == u"auto" && isBlock) {
+            direction = el.text().isRightToLeft() ? QStringLiteral("rtl") : QStringLiteral("ltr");
+        }
+        if (!isBlock) {
+            const auto bidi = merged.values.value(QStringLiteral("unicode-bidi"));
+            const bool override = tag == u"bdo" || bidi == u"bidi-override" || bidi == u"isolate-override";
+            const bool isolate = tag == u"bdi" || bidi == u"isolate" || bidi == u"plaintext" ||
+                                 bidi == u"isolate-override" || !direction.isEmpty();
+            if (isolate || override || bidi == u"embed") {
+                const bool rtl = direction == u"rtl" || (direction.isEmpty() && fmt.direction == u"rtl");
+                const bool automatic = direction == u"auto" || bidi == u"plaintext" || (tag == u"bdi" && direction.isEmpty());
+                if (isolate) {
+                    fmt.bidiOpen.append(QChar(automatic ? 0x2068 : rtl ? 0x2067 : 0x2066));
+                    fmt.bidiClose.prepend(QChar(0x2069));
+                }
+                if (override || bidi == u"embed") {
+                    fmt.bidiOpen.append(QChar(override ? (rtl ? 0x202e : 0x202d) : (rtl ? 0x202b : 0x202a)));
+                    fmt.bidiClose.prepend(QChar(0x202c));
+                }
+            }
+        }
+        if (direction == u"ltr" || direction == u"rtl") fmt.direction = direction;
+        if (tag == u"img") {
+            auto side = CssLite::reflowValue(QStringLiteral("float"), merged.values.value(QStringLiteral("float"),
+                                             attrOf(el, QStringLiteral("align")).toLower()));
+            if (side == u"inline-start" || side == u"inline-end")
+                side = ((side == u"inline-start") == (fmt.direction == u"rtl")) ? QStringLiteral("right") : QStringLiteral("left");
+            fmt.floatSide = side;
+            auto dimension = [&](const QString &key) {
+                auto value = merged.values.value(key, attrOf(el, key));
+                if (value.endsWith(QStringLiteral("px"))) value.chop(2);
+                const auto px = value.toDouble();
+                return px >= 1 && px <= 16384 ? qRound(px) : 0;
+            };
+            fmt.imageWidth = dimension(QStringLiteral("width"));
+            fmt.imageHeight = dimension(QStringLiteral("height"));
+        }
 
         if (tag == QStringLiteral("a"))
             fmt.href = readingLink(attrOf(el, QStringLiteral("href")));
@@ -486,10 +556,9 @@ private:
             fmt.id = id;
             const auto inherited = fmt.blockStyles;
             fmt.blockStyles.clear();
-            for (const auto &key : {QStringLiteral("line-height"), QStringLiteral("text-indent"), QStringLiteral("white-space")})
+            for (const auto &key : {QStringLiteral("line-height"), QStringLiteral("text-indent"), QStringLiteral("white-space"),
+                                    QStringLiteral("orphans"), QStringLiteral("widows"), QStringLiteral("text-wrap-style")})
                 if (inherited.contains(key)) fmt.blockStyles.insert(key, inherited.value(key));
-            const auto dir = attrOf(el, QStringLiteral("dir")).toLower();
-            if (dir == QStringLiteral("rtl") || dir == QStringLiteral("ltr")) fmt.direction = dir;
         }
         for (auto it = merged.values.cbegin(); it != merged.values.cend(); ++it) {
             auto key = it.key();
@@ -501,10 +570,7 @@ private:
                 }
                 continue;
             }
-            if (key == QStringLiteral("direction") && (raw == QStringLiteral("rtl") || raw == QStringLiteral("ltr"))) {
-                fmt.direction = raw;
-                continue;
-            }
+            if (key == u"direction") continue;
             if (key == QStringLiteral("text-decoration")) {
                 fmt.underline = raw.contains(QStringLiteral("underline"));
                 fmt.strike = raw.contains(QStringLiteral("line-through"));
@@ -519,10 +585,14 @@ private:
                 fmt.code = true;
             const auto value = CssLite::reflowValue(key, raw);
             if (value.isEmpty()) continue;
+            if (isBlock && (key == u"text-wrap" || key == u"text-wrap-style")) {
+                fmt.blockStyles.insert(QStringLiteral("text-wrap-style"), value);
+                continue;
+            }
             if (key == QStringLiteral("font-family") || key == QStringLiteral("font-size") || key == QStringLiteral("color")
                 || key == QStringLiteral("background-color") || key == QStringLiteral("letter-spacing") || key == QStringLiteral("word-spacing"))
                 fmt.inlineStyles.insert(key, value);
-            else if (isBlock && (key.startsWith(QStringLiteral("margin-")) || key.startsWith(QStringLiteral("padding-")) || key.contains(QStringLiteral("break-"))
+            else if (isBlock && (key.startsWith(QStringLiteral("margin-")) || key.startsWith(QStringLiteral("padding-")) || key.contains(QStringLiteral("break-")) || key == u"widows" || key == u"orphans"
                      || key == QStringLiteral("text-indent") || key == QStringLiteral("line-height") || key == QStringLiteral("white-space"))) {
                 if (key.startsWith(QStringLiteral("break-"))) key.prepend(QStringLiteral("page-"));
                 if (key.startsWith(QStringLiteral("padding-")) && tag != QStringLiteral("th") && tag != QStringLiteral("td")) {
@@ -540,6 +610,7 @@ private:
 
         if (isBlock) {
             if (merged.set & CssProps::SetAlign) {
+                fmt.alignment = merged.values.value(QStringLiteral("text-align"));
                 fmt.center = merged.center;
                 fmt.right = merged.right;
             }
@@ -594,7 +665,7 @@ private:
         }
         if (tag == QStringLiteral("img")) {
             addInlineAnchor(el);
-            appendImage(resolveImage(attrOf(el, QStringLiteral("src"))), fmt);
+            appendImage(resolveImage(attrOf(el, QStringLiteral("src"))), mergedFmt(el, tag, fmt, false));
             return;
         }
         if (tag == QStringLiteral("image")) {

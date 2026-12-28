@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "../core/BookData.h"
 #include "../core/BookLoader.h"
 #include "../core/TextUtils.h"
@@ -159,7 +160,7 @@ QString decodedSlice(const QByteArray &bytes, const QString &enc)
 BookData openTextStream(const QString &path, int sliceBytes)
 {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) throw BookLoadError(QStringLiteral("无法打开长文本"));
+    if (!file.open(QIODevice::ReadOnly)) throw BookLoadError(uiTr("无法打开长文本"));
     BookData book;
     book.format = BookFormat::Txt;
     book.title = QFileInfo(path).completeBaseName();
@@ -180,10 +181,10 @@ BookData openTextStream(const QString &path, int sliceBytes)
     bool content = false;
     QString currentHeading;
     while (from < book.streamSize) {
-        if (!file.seek(from)) throw BookLoadError(QStringLiteral("无法定位长文本区段"));
+        if (!file.seek(from)) throw BookLoadError(uiTr("无法定位长文本区段"));
         QByteArray bytes = file.read(sliceBytes + 4);
         const int length = safeSlice(bytes, sliceBytes, book.streamEncoding);
-        if (length <= 0) throw BookLoadError(QStringLiteral("文本源文件在读取时发生变化"));
+        if (length <= 0) throw BookLoadError(uiTr("文本源文件在读取时发生变化"));
         bytes.truncate(length);
         QString title;
         const auto head = normalizeNewlines(decodedSlice(bytes.left(2048), book.streamEncoding));
@@ -200,7 +201,7 @@ BookData openTextStream(const QString &path, int sliceBytes)
         c.byteCount = length;
         c.id = QStringLiteral("range-%1").arg(from);
         if (!title.isEmpty()) currentHeading = title;
-        c.title = title.isEmpty() ? QStringLiteral("%1 · 第 %2 节").arg(currentHeading.isEmpty() ? book.title : currentHeading)
+        c.title = title.isEmpty() ? uiTr("%1 · 第 %2 节").arg(currentHeading.isEmpty() ? book.title : currentHeading)
                                   .arg(book.chapters.size() + 1) : title;
         if (book.chapters.size() < 4000 || !title.isEmpty()) {
             TocEntry toc;
@@ -211,7 +212,7 @@ BookData openTextStream(const QString &path, int sliceBytes)
         book.chapters.append(std::move(c));
         from += length;
     }
-    if (!content || book.chapters.isEmpty()) throw BookLoadError(QStringLiteral("文本中没有可阅读的内容"));
+    if (!content || book.chapters.isEmpty()) throw BookLoadError(uiTr("文本中没有可阅读的内容"));
     return book;
 }
 
@@ -220,6 +221,11 @@ QString chapterHtml(const BookData &book, int chapter)
     if (chapter < 0 || chapter >= book.chapters.size()) return {};
     const auto &c = book.chapters.at(chapter);
     if (c.fileOffset < 0) return c.html;
+    if (book.streamedHtml) {
+        const QFileInfo info(book.sourcePath);
+        if (info.size() != book.streamSize || info.lastModified().toMSecsSinceEpoch() != book.streamModified) return {};
+        return book.streamedHtml(chapter);
+    }
     QFile file(book.sourcePath);
     const QFileInfo info(file);
     if (info.size() != book.streamSize || info.lastModified().toMSecsSinceEpoch() != book.streamModified ||
@@ -236,13 +242,13 @@ BookData parseTxt(const QString &path)
 {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
-        throw BookLoadError(QStringLiteral("无法打开 TXT 文件"));
+        throw BookLoadError(uiTr("无法打开 TXT 文件"));
     if (f.size() > 4 * 1024 * 1024) return openTextStream(path);
     QString text = normalizeNewlines(decodeText(f.readAll()));
     if (f.error() != QFileDevice::NoError)
-        throw BookLoadError(QStringLiteral("无法完整读取 TXT 文件"));
+        throw BookLoadError(uiTr("无法完整读取 TXT 文件"));
     if (text.trimmed().isEmpty())
-        throw BookLoadError(QStringLiteral("TXT 文件内容为空"));
+        throw BookLoadError(uiTr("TXT 文件内容为空"));
 
     BookData book;
     book.format = BookFormat::Txt;

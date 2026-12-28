@@ -53,14 +53,20 @@ private:
             bool insensitive = false;
         };
         QList<Test> tests;
+        struct Group {
+            bool negate = false;
+            QList<Selector> options;
+        };
+        QList<Group> groups;
         QChar combinator;
+        bool parse(QStringView part, qint64 &weight, int depth = 0);
         bool matches(const QString &tagName, const QString &elementId, const QStringList &classNames,
                      const QDomElement &element) const;
     };
     struct Rule {
         QList<Selector> chain;
         CssProps props;
-        int specificity = 0;
+        qint64 specificity = 0;
         bool matchesAncestors(int at, const QDomElement &element, int &budget) const;
     };
     void parseRules(const QString &css, int depth);

@@ -1,4 +1,8 @@
 #include <QtTest>
+#include <QWindow>
+#include <QSqlDatabase>
+#include "core/PublicationView.h"
+#include "core/DocumentInspector.h"
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QTextBlock>
@@ -17,6 +21,7 @@
 #include "core/FixedPage.h"
 #include "core/OcrService.h"
 #include "core/BookLoader.h"
+#include "core/LocalAssets.h"
 #include "core/LibraryModel.h"
 #include "core/ReaderEngine.h"
 #include "core/ReaderDocument_p.h"
@@ -27,7 +32,7 @@ class FormatTests : public QObject
 {
     Q_OBJECT
     QTemporaryDir library;
-    static bool container(const QString &path, const QMap<QByteArray, QByteArray> &files, bool zip)
+    static bool container(const QString &path, const QMap<QByteArray, QByteArray> &files, bool zip,const char *pass=nullptr)
     {
 #ifdef MOREAD_HAS_ARCHIVE
         auto *archive = archive_write_new();
@@ -35,6 +40,8 @@ class FormatTests : public QObject
         const auto free = qScopeGuard([&] { archive_write_free(archive); });
         if (zip) archive_write_set_format_zip(archive);
         else archive_write_set_format_7zip(archive);
+        if (pass && (archive_write_set_options(archive,"zip:encryption=zipcrypt")!=ARCHIVE_OK ||
+                     archive_write_set_passphrase(archive,pass)!=ARCHIVE_OK)) return false;
         QByteArray data(256 * 1024, Qt::Uninitialized);
         size_t used = 0;
         if (archive_write_open_memory(archive, data.data(), data.size(), &used) != ARCHIVE_OK) return false;
@@ -68,6 +75,194 @@ private slots:
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, library.path());
     }
+    void cleanupTestCase()
+    {
+        QSqlDatabase::removeDatabase(QStringLiteral("moread_library"));
+    }
+    void missingCompanionsKeepTextReadable()
+    {
+        using namespace Qt::StringLiterals;
+        QFile web(library.filePath(u"missing-style.html"_s));
+        QVERIFY(web.open(QFile::WriteOnly));
+        QVERIFY(web.write("<html><head><link rel='stylesheet' href='absent.css'/></head>"
+                          "<body><p>Weather log</p></body></html>") > 0);
+        web.close();
+        QFile notes(library.filePath(u"missing-image.md"_s));
+        QVERIFY(notes.open(QFile::WriteOnly));
+        QVERIFY(notes.write("# Field guide\n\n![Map](gone.png)\n") > 0);
+        notes.close();
+        try {
+            const auto html = BookLoader::load(web.fileName());
+            QVERIFY(html.missingLocalAssets && !html.chapters.isEmpty());
+            const auto markdown = parseMarkdownBook(notes.fileName());
+            QVERIFY(markdown.missingLocalAssets && !markdown.chapters.isEmpty());
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+    }
+#ifdef MOREAD_HAS_ARCHIVE
+    void missingEpubManifestFile()
+    {
+        const auto path = library.filePath(QStringLiteral("incomplete.epub"));
+        const QMap<QByteArray, QByteArray> files{
+            {"book.opf", "<package><manifest><item id='s' href='s.xhtml' media-type='application/xhtml+xml'/>"
+                         "<item id='m' href='maps/port.png' media-type='image/png'/></manifest>"
+                         "<spine><itemref idref='s'/></spine></package>"},
+            {"s.xhtml", "<html><body><p>Harbor</p></body></html>"}};
+        QVERIFY(container(path, files, true));
+        try {
+            const auto book = BookLoader::load(path);
+            QVERIFY(book.missingLocalAssets);
+            QCOMPARE(book.chapters.size(), 1);
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+    }
+#endif
+    void isolatedCompanionsAndStream()
+    {
+#ifdef MOREAD_READER_SANDBOX
+        using namespace Qt::StringLiterals;
+        const auto folder=library.filePath(u"local"_s);
+        QVERIFY(QDir().mkpath(folder));
+        QImage stamp(34,52,QImage::Format_RGB32);
+        stamp.fill(Qt::darkCyan);
+        QVERIFY(stamp.save(QDir(folder).filePath(u"figure 一.png"_s)));
+        QVERIFY(stamp.save(library.filePath(u"outside.png"_s)));
+        QFile css(QDir(folder).filePath(u"book.css"_s));
+        QVERIFY(css.open(QFile::WriteOnly));
+        css.write("p{font-style:italic;}");
+        css.close();
+        QFile html(QDir(folder).filePath(u"notes.html"_s));
+        QVERIFY(html.open(QFile::WriteOnly));
+        html.write(u"<html><head><link rel='stylesheet' href='book.css'/></head><body><p>Review</p>"
+                   "<img src='figure%20一.png'/><img src='../outside.png'/></body></html>"_s.toUtf8());
+        html.close();
+        try {
+            const auto book=BookLoader::load(html.fileName());
+            QVERIFY(book.isolated);
+            QCOMPARE(book.localAssetFiles.size(),2);
+            QCOMPARE(book.resources.size(),1);
+            QCOMPARE(book.title,u"notes"_s);
+            QVERIFY(book.chapters.constFirst().html.contains(u"<i>Review</i>"));
+            const auto copy=library.filePath(u"copy.html"_s);
+            QVERIFY(html.copy(copy));
+            QString error;
+            QVERIFY2(LocalAssets::save(book,copy,&error),qPrintable(error));
+            const auto reflow=BookLoader::load(copy);
+            QVERIFY(reflow.localAssetFiles.isEmpty() && !reflow.missingLocalAssets);
+            QCOMPARE(reflow.resources.size(),1);
+            QFile stream(library.filePath(u"Longform.txt"_s));
+            QVERIFY(stream.open(QFile::WriteOnly));
+            const QByteArray paragraph("Streamed prose and marker.\n");
+            stream.write(paragraph.repeated(175000));
+            stream.write("\nLast paragraph\n");
+            stream.close();
+            const auto text=BookLoader::load(stream.fileName());
+            QVERIFY(text.streamedHtml && text.chapters.size()>60 && text.isolated);
+            QVERIFY(text.chapters.at(2).html.isEmpty());
+            QVERIFY(text.toc.at(1).title.contains(u"Longform"));
+            QVERIFY(chapterHtml(text,int(text.chapters.size())-1).contains(u"Last paragraph"));
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#endif
+    }
+
+    void isolatedRarPages()
+    {
+#if defined(MOREAD_READER_SANDBOX) && defined(MOREAD_HAS_ARCHIVE)
+        try {
+            const auto book=BookLoader::load(QStringLiteral(MOREAD_SOURCE_DIR "/examples/Estuary.cbr"));
+            QVERIFY(book.isolated && !book.comicArchive && !book.cover.isEmpty());
+            QVERIFY(!book.comicPages.isEmpty() && book.previewPage && book.imagePage);
+            const auto thumb=book.previewPage(int(book.comicPages.size())-1,192);
+            QVERIFY(!thumb.isNull() && qMax(thumb.width(),thumb.height())<=192);
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#endif
+    }
+
+    void chromiumBookLayout()
+    {
+#if defined(MOREAD_HAS_ARCHIVE) && defined(Q_OS_WIN)
+        if (QGuiApplication::platformName()!=u"windows") QSKIP("Requires WebView2 and an HWND");
+        const auto source=library.filePath(QStringLiteral("publisher.epub"));
+        const QMap<QByteArray,QByteArray> files{
+            {"book.opf","<package><manifest><item id='main' href='content/start.xhtml' media-type='application/xhtml+xml'/>"
+                        "<item id='end' href='end.html' media-type='text/html'/></manifest>"
+                        "<spine><itemref idref='main'/><itemref idref='end'/></spine></package>"},
+            {"style/shared.css","@media screen { .grid {display:grid;grid-template-columns:1fr 2fr;} .chapter { break-before:column } }"},
+            {"content/start.xhtml","<html xmlns='http://www.w3.org/1999/xhtml'><head><link rel='stylesheet' href='../style/shared.css'/>"
+                        "<title>Opening</title></head><body><div class='grid'><p>Left</p><p>Right</p></div>"
+                        "<p class='chapter'>Page two</p><p class='chapter'>Page three</p>"
+                        "<script>location='../end.html'</script></body></html>"},
+            {"end.html","<html><body><h2>Afterword</h2><p>Here we are.</p></body></html>"}};
+        QVERIFY(container(source,files,true));
+        LibraryModel model;
+        const auto id=model.importFilesLinked({source}).value(QStringLiteral("firstId")).toString();
+        ReaderEngine engine(&model);
+        engine.setViewSize(820,700);
+        QVERIFY(engine.openBook(id));
+#ifdef MOREAD_READER_SANDBOX
+        QVERIFY(engine.m_book->isolated && engine.m_book->publication);
+#endif
+        auto *view=qobject_cast<PublicationView*>(engine.publication());
+        QTRY_VERIFY(view && view->supported());
+        QWindow window;
+        window.resize(820,650);
+        window.show();
+        QSignalSpy loaded(view,&PublicationView::loaded);
+        view->open(&window,55);
+        QTRY_VERIFY_WITH_TIMEOUT(!view->message().isEmpty() || loaded.size()>0,17000);
+        QVERIFY2(view->message().isEmpty(),qPrintable(view->message()));
+        QCOMPARE(view->chapter(),0);
+        QCOMPARE(view->leaves(),3);
+        view->step(1);
+        QTRY_COMPARE(view->leaf(),2);
+        view->configure(false,1.1);
+        QTRY_COMPARE(view->leaves(),1);
+        view->jump(1);
+        QTRY_VERIFY(view->active() && view->chapter()==1);
+        view->sync();
+        QCOMPARE(engine.currentChapter(),1);
+        view->close();
+#endif
+    }
+
+    void isolatedVectorArtAtDifferentScales()
+    {
+#if defined(MOREAD_HAS_ARCHIVE) && defined(MOREAD_READER_SANDBOX)
+        const auto path=library.filePath(QStringLiteral("tides.epub"));
+        const QMap<QByteArray,QByteArray> files{
+            {"book.opf","<package><metadata><meta property='rendition:layout'>pre-paginated</meta></metadata>"
+                        "<manifest><item id='p' media-type='application/xhtml+xml' href='p.xhtml'/></manifest>"
+                        "<spine><itemref idref='p' properties='rendition:layout-pre-paginated'/></spine></package>"},
+            {"p.xhtml","<html><head><meta name='viewport' content='width=310,height=260'/></head><body>"
+                       "<svg width='240' height='120' viewBox='0 0 240 120' style='position:absolute;left:20px;top:20px'>"
+                       "<rect x='20' y='10' width='100' height='85' fill='#197457'/>"
+                       "<circle cx='174' cy='55' r='28' fill='#cb723a'/>"
+                       "<text x='14' y='114' font-size='16'>Low tide</text></svg></body></html>"}};
+        QVERIFY(container(path,files,true));
+        try {
+            const auto book=BookLoader::load(path);
+            QVERIFY(book.isolated && book.drawVector);
+            QCOMPARE(book.fixedPages.size(),1);
+            int art=0;
+            bool selectable=false;
+            for (const auto &node:book.fixedPages.first().items) {
+                QVERIFY(node.vectorArt.isEmpty());
+                if (node.vectorId) art=node.vectorId;
+                if (node.html.contains(QStringLiteral("Low tide"))) selectable=true;
+            }
+            QVERIFY(art>0 && selectable);
+            const auto mini=book.drawVector(art,QSize(120,60));
+            QCOMPARE(mini.size(),QSize(120,60));
+            QCOMPARE(mini.pixelColor(28,18),QColor(QStringLiteral("#197457")));
+            const auto large=book.drawVector(art,QSize(960,480));
+            QCOMPARE(large.size(),QSize(960,480));
+            QCOMPARE(large.pixelColor(696,220),QColor(QStringLiteral("#cb723a")));
+            QCOMPARE(large.pixelColor(920,375).alpha(),0);
+            QVERIFY(book.drawVector(art,QSize(4000,3000)).isNull());
+        } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#else
+        QSKIP("Requires isolated reader and EPUB support");
+#endif
+    }
+
     void fixedSpineTransformAndImage()
     {
 #ifdef MOREAD_HAS_ARCHIVE
@@ -108,6 +303,75 @@ private slots:
             QCOMPARE(text.text().trimmed(), QStringLiteral("Bridge"));
             QVERIFY(text.boundingRectangle().left() >= 282 && text.boundingRectangle().left() < 295);
         } catch (const BookLoadError &e) { QFAIL(e.what()); }
+#else
+        QSKIP("No archive fixture writer");
+#endif
+    }
+
+    void mixedSpineFixedPlateWithSelectableCaption()
+    {
+#ifdef MOREAD_HAS_ARCHIVE
+        const auto path = library.filePath(QStringLiteral("mixed-spine.epub"));
+        const QMap<QByteArray,QByteArray> files{
+            {"book.opf","<package><metadata><meta property='rendition:layout'>pre-paginated</meta></metadata>"
+                "<manifest><item id='intro' href='intro.xhtml' media-type='application/xhtml+xml'/>"
+                "<item id='map' href='map.xhtml' media-type='application/xhtml+xml'/>"
+                "<item id='after' href='after.xhtml' media-type='application/xhtml+xml'/></manifest>"
+                "<spine><itemref idref='intro' properties='rendition:layout-reflowable'/>"
+                "<itemref idref='map'/><itemref idref='after' properties='rendition:layout-reflowable'/></spine></package>"},
+            {"intro.xhtml","<html><body><p>Travel notes for the coast.</p></body></html>"},
+            {"map.xhtml","<html><head><meta name='viewport' content='width=600,height=400'/></head><body>"
+                "<div style='position:absolute;left:34px;top:40px;width:220px;height:80px;background-color:#238569'></div>"
+                "<p style='position:absolute;left:40px;top:230px;width:270px;height:62px;font-size:32px;"
+                "z-index:5;transform:translateX(220px)'>Harbour</p>"
+                "<p style='position:absolute;left:360px;top:48px;width:210px;height:60px;font-size:24px'>Lagoon</p>"
+                "</body></html>"},
+            {"after.xhtml","<html><body><h2>Index</h2><p>Names of islands.</p></body></html>"}};
+        QVERIFY(container(path,files,true));
+        BookRecord book;
+        book.id = book.title = QStringLiteral("CoastalAtlas");
+        book.fileName = path;
+        book.format = QStringLiteral("epub");
+        book.formatLabel = QStringLiteral("EPUB");
+        book.linkMode = true;
+        QVERIFY(LibraryStore::saveRecords({book}));
+        LibraryModel model;
+        ReaderEngine e(&model);
+        e.setViewSize(880,650);
+        QVERIFY(e.openBook(book.id));
+        QVERIFY(!e.fixedLayout());
+        QCOMPARE(e.totalPages(),3);
+        QVERIFY(e.m_docs[1]->plate && !e.m_docs[0]->plate && !e.m_docs[2]->plate);
+        e.goToChapter(1);
+        const auto text = e.textForReading(0);
+        QVERIFY(text.contains(QStringLiteral("Harbour")) && text.contains(QStringLiteral("Lagoon")));
+        const auto scale = qMin(e.m_contentW/600.,e.m_contentH/400.);
+        const QPointF offset(e.m_marginX+(e.m_contentW-600*scale)/2.,e.m_marginTop+(e.m_contentH-400*scale)/2.);
+        const auto point = [&](int x,int y){ return offset+QPointF(x,y)*scale; };
+        QImage frame(880,650,QImage::Format_RGB32);
+        frame.fill(Qt::white);
+        QPainter painter(&frame);
+        e.paintSpread(&painter,frame.rect(),e.currentPage());
+        painter.end();
+        QCOMPARE(frame.pixelColor(point(80,65).toPoint()),QColor(QStringLiteral("#238569")));
+        const auto a = point(261,246), b = point(465,246);
+        QVERIFY(e.beginSelection(a.x(),a.y()));
+        e.updateSelection(b.x(),b.y());
+        QCOMPARE(e.selectedText(),QStringLiteral("Harbour"));
+        const auto note = e.addAnnotationFromSelection(QStringLiteral("highlight"),QStringLiteral("blue"),{});
+        QVERIFY(!note.isEmpty());
+        e.setFontSize(28);
+        e.setViewSize(655,740);
+        e.goToChapter(2);
+        QVERIFY(e.textForReading(0).contains(QStringLiteral("Index")));
+        e.setSearchQuery(QStringLiteral("Lagoon"));
+        QCOMPARE(e.searchCount(),1);
+        e.goToSearchResult(0);
+        QCOMPARE(e.currentChapter(),1);
+        QCOMPARE(e.textForReading(0),text);
+        e.goToAnnotation(note);
+        QVERIFY(e.m_docs[1]->plate);
+        QCOMPARE(e.m_chapterPages.at(1),1);
 #else
         QSKIP("No archive fixture writer");
 #endif
@@ -159,7 +423,15 @@ private slots:
         LibraryModel model;
         ReaderEngine e(&model);
         e.setViewSize(660, 540);
+        const auto previous=model.preferences().value(QStringLiteral("bookFonts"));
+        QVERIFY(model.setPreference(QStringLiteral("bookFonts"),true));
+        const auto restore=qScopeGuard([&] { model.setPreference(QStringLiteral("bookFonts"),previous); });
         QVERIFY2(e.openBook(book.id), qPrintable(e.errorMessage()));
+        QVERIFY(e.m_publicationFontIds.isEmpty());
+        QVERIFY(e.bookFontsOffered());
+        QVERIFY(e.m_book->embeddedFonts.isEmpty());
+        QVERIFY(e.allowCurrentBookFonts());
+        QVERIFY(!e.bookFontsOffered());
         QCOMPARE(e.m_publicationFontIds.size(), 1);
         const auto family = e.m_book->fontAliases.value(QStringLiteral("exampletypeface"));
         QVERIFY(!family.isEmpty());
@@ -622,6 +894,9 @@ private slots:
         try {
             const auto book = BookLoader::load(index);
             QVERIFY(book.copyForLibrary && book.rasterSize);
+#ifdef MOREAD_READER_SANDBOX
+            QVERIFY(book.isolated && !book.comicArchive);
+#endif
             const int last = book.comicPages.size() - 1;
             QVERIFY(last > 0 && !book.rasterSize(last).isEmpty());
             const auto file = library.filePath(QStringLiteral("portable.djvu"));
@@ -775,6 +1050,36 @@ private slots:
         QSKIP("OCR and test archive writer required");
 #endif
     }
+    void passwordComicInspection()
+    {
+#if defined(MOREAD_HAS_ARCHIVE) && defined(MOREAD_HAS_7ZIP)
+        using namespace Qt::StringLiterals;
+        const auto name=library.filePath(u"protected.cbz"_s);
+        QImage image(83,47,QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QBuffer data;
+        QVERIFY(data.open(QIODevice::WriteOnly) && image.save(&data,"PNG"));
+        QVERIFY(container(name,{{"cover.png",data.data()}},true,"reader-test"));
+        LibraryModel shelf;
+        ReaderEngine owner(&shelf);
+        auto *inspector=qobject_cast<DocumentInspector*>(owner.inspector());
+        if (!inspector || !inspector->available()) QSKIP("No inspection runtime");
+        QVERIFY(inspector->inspectFile(name));
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->busy(),20000);
+        auto security=inspector->report().value(u"security"_s).toMap();
+        QVERIFY2(security.value(u"access"_s)==u"passwordRequired"_s,qPrintable(inspector->message()));
+        QCOMPARE(security.value(u"algorithm"_s).toString(),u"ZipCrypto"_s);
+        QVERIFY(inspector->image().isEmpty() && inspector->unlock(u"reader-test"_s));
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->busy(),20000);
+        QVERIFY2(!inspector->image().isEmpty(),qPrintable(inspector->message()));
+        QCOMPARE(inspector->page().value(u"width"_s).toInt(),83);
+        QCOMPARE(inspector->report().value(u"security"_s).toMap().value(u"access"_s).toString(),u"password"_s);
+        QVERIFY(!inspector->compareVisible() && !inspector->exportFiltered(library.filePath(u"restricted.txt"_s)));
+        QCOMPARE(shelf.count(),0);
+#else
+        QSKIP("Archive support required");
+#endif
+    }
     void sevenZipAndComicInfo()
     {
 #ifdef MOREAD_HAS_ARCHIVE
@@ -795,6 +1100,7 @@ private slots:
             QVERIFY(book.rightToLeft);
             QCOMPARE(book.comicPages.first(), QStringLiteral("2.bmp"));
             QCOMPARE(book.imagePage(1).height(), 220);
+            QCOMPARE(book.previewPage(0,32).width(),32);
         } catch (const BookLoadError &e) { QFAIL(e.what()); }
 #else
         QSKIP("No libarchive");

@@ -61,7 +61,13 @@ public:
         auto next = std::lower_bound(spans.cbegin(), spans.cend(), pos, [](const Span &s, int v) { return s.end < v; });
         if (next == spans.cend()) return spans.isEmpty() ? pos : pos + spans.last().viewEnd - spans.last().end;
         if (pos < next->start) return pos + next->view - next->start;
-        if (next->start == next->end) return rangeEnd ? next->view : next->viewEnd;
+        if (next->start == next->end) {
+            if (rangeEnd) return next->view;
+            // Adjacent bidi delimiters occupy no logical source characters.
+            auto following = std::upper_bound(next, spans.cend(), pos,
+                [](int v, const Span &s) { return v < s.end; });
+            return std::prev(following)->viewEnd;
+        }
         if (pos == next->start) return next->view;
         return rangeEnd || pos == next->end ? next->viewEnd : next->view;
     }

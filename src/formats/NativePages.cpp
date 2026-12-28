@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "../core/BookLoader.h"
 
 #include <QBuffer>
@@ -6,7 +7,7 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QFile>
-#include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <cstdio>
 #include <QScopeGuard>
 #include <QThread>
@@ -33,13 +34,23 @@ public:
     QMap<QString, QString> parts;
     qint64 totalBytes = 0;
     bool indirect = false;
+    CompanionData fetch;
 
     QString allowedPart(const QString &name) const {
         if (name.isEmpty() || name.size() > 255 || name.startsWith(QLatin1Char('.'))
             || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')) || name.contains(QLatin1Char(':'))
             || name.contains(QChar::Null) || name != name.trimmed() || QDir::isAbsolutePath(name)) return {};
         const QDir directory = QFileInfo(indexFile).absoluteDir();
-        const QFileInfo info(directory.filePath(name));
+        QFileInfo info(directory.filePath(name));
+        if (!info.exists() && fetch) {
+            const auto bytes = fetch(QStringLiteral("djvu"), name);
+            if (bytes.isEmpty()) return {};
+            QFile component(info.absoluteFilePath());
+            if (!component.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+                component.write(bytes) != bytes.size() || !component.flush()) return {};
+            component.close();
+            info.refresh();
+        }
         if (!info.isFile() || info.isSymLink() || info.canonicalPath() != directory.canonicalPath()
             || info.size() < 12 || info.size() > (512LL << 20) || info == QFileInfo(indexFile)) return {};
         QFile part(info.absoluteFilePath());
@@ -64,11 +75,11 @@ public:
             const auto name = info.name && *info.name ? QString::fromUtf8(info.name) : id;
             const auto file = allowedPart(name);
             if (file.isEmpty()) {
-                failure = QStringLiteral("分离式 DjVu 组件缺失或不在同一目录 · ") + name.left(160);
+                failure = uiTr("分离式 DjVu 组件缺失或不在同一目录 · ") + name.left(160);
                 return false;
             }
             if ((totalBytes += QFileInfo(file).size()) > (2LL << 30)) {
-                failure = QStringLiteral("DjVu 组件合计超过 2 GB");
+                failure = uiTr("DjVu 组件合计超过 2 GB");
                 return false;
             }
             parts.insert(name, file);
@@ -83,7 +94,7 @@ public:
             fileName = parts.value(name);
             if (fileName.isEmpty() && parts.isEmpty()) fileName = allowedPart(name);
             if (fileName.isEmpty() || allowedPart(QFileInfo(fileName).fileName()) != fileName) {
-                failure = QStringLiteral("DjVu 组件缺失或不受支持 · ") + name.left(150);
+                failure = uiTr("DjVu 组件缺失或不受支持 · ") + name.left(150);
                 ddjvu_stream_close(document, stream, true);
                 return;
             }
@@ -95,7 +106,7 @@ public:
             if (data.isEmpty()) { ok = false; break; }
             ddjvu_stream_write(document, stream, data.constData(), static_cast<unsigned long>(data.size()));
         }
-        if (!ok) failure = QStringLiteral("无法读取 DjVu 组件 · ") + QFileInfo(fileName).fileName();
+        if (!ok) failure = uiTr("无法读取 DjVu 组件 · ") + QFileInfo(fileName).fileName();
         ddjvu_stream_close(document, stream, !ok);
     }
     void drain() {
@@ -109,9 +120,10 @@ public:
     }
     bool bundle(const QString &target) {
         if (!indirect || QFileInfo::exists(target)) return false;
-        QTemporaryDir dir(QFileInfo(target).dir().filePath(QStringLiteral(".moread-djvu-XXXXXX")));
-        if (!dir.isValid()) return false;
-        const auto staged = dir.filePath(QStringLiteral("book.djvu"));
+        QTemporaryFile output(QFileInfo(target).dir().filePath(QStringLiteral(".moread-djvu-XXXXXX")));
+        if (!output.open()) return false;
+        const auto staged = output.fileName();
+        output.close();
 #ifdef Q_OS_WIN
         FILE *out = _wfopen(reinterpret_cast<const wchar_t *>(staged.utf16()), L"w+b");
 #else
@@ -137,7 +149,9 @@ public:
         if (cancel || ddjvu_job_error(job) || !failure.isEmpty() || std::ferror(out)) return false;
         close.dismiss();
         if (std::fclose(out) || QFileInfo(staged).size() < 16) return false;
-        return QFile::rename(staged, target);
+        if (!output.rename(target)) return false;
+        output.setAutoRemove(false);
+        return true;
     }
 
     ~DjvuPages()
@@ -238,25 +252,27 @@ public:
 }
 #endif
 
-BookData parseDjvu(const QString &path)
+BookData parseDjvu(const QString &path, CompanionData fetch)
 {
 #ifndef MOREAD_HAS_DJVU
     Q_UNUSED(path);
-    throw BookLoadError(QStringLiteral("此安装包缺少 DjVuLibre"));
+    throw BookLoadError(uiTr("此安装包缺少 DjVuLibre"));
 #else
     auto data = std::make_shared<DjvuPages>();
-    if (!data->context) throw BookLoadError(QStringLiteral("DjVu 组件初始化失败"));
+    if (!data->context) throw BookLoadError(uiTr("DjVu 组件初始化失败"));
     ddjvu_cache_set_size(data->context, 32u * 1024 * 1024);
     data->indexFile = QFileInfo(path).absoluteFilePath();
+    data->fetch = std::move(fetch);
     // Supply only local DjVu streams ourselves, never let an index open its
     // own paths or network URLs.
     data->document = ddjvu_document_create(data->context, "moread://book/index.djvu", false);
     if (!data->document || !data->waitUntil([&] { return ddjvu_document_decoding_done(data->document); })
-        || ddjvu_document_decoding_error(data->document)) throw BookLoadError(QStringLiteral("无法读取 DjVu 页面目录"));
+        || ddjvu_document_decoding_error(data->document)) throw BookLoadError(uiTr("无法读取 DjVu 页面目录"));
     const int count = ddjvu_document_get_pagenum(data->document);
-    if (count < 1 || count > 100000) throw BookLoadError(QStringLiteral("DjVu 文档页数无效"));
+    if (count < 1 || count > 100000) throw BookLoadError(uiTr("DjVu 文档页数无效"));
     if (!data->components())
-        throw BookLoadError(data->failure.isEmpty() ? QStringLiteral("DjVu 组件目录无效") : data->failure);
+        throw BookLoadError(data->failure.isEmpty() ? uiTr("DjVu 组件目录无效") : data->failure);
+    data->fetch = {}; // All indirect parts have been admitted before opening the session.
     BookData book;
     book.format = BookFormat::Djvu;
     book.title = QFileInfo(path).completeBaseName();
@@ -276,7 +292,7 @@ BookData parseDjvu(const QString &path)
     book.wordPage = [data](int index) { return data->wordLayer(index); };
     book.pdfPageCount = count;
     const auto first = data->render(0, 1000);
-    if (first.isNull()) throw BookLoadError(QStringLiteral("DjVu 首页解码失败"));
+    if (first.isNull()) throw BookLoadError(uiTr("DjVu 首页解码失败"));
     QBuffer buffer(&book.cover);
     buffer.open(QIODevice::WriteOnly);
     first.save(&buffer, "PNG");
@@ -302,7 +318,7 @@ public:
     }
 
     void load(const QString &path, BookData &book) {
-        if (!ctx) throw QStringLiteral("无法初始化 XPS 引擎");
+        if (!ctx) throw uiTr("无法初始化 XPS 引擎");
         MU(fz_register_document_handlers(ctx));
         const auto name = path.toUtf8();
         auto *source = MU(fz_open_file(ctx, name.constData()));
@@ -310,9 +326,9 @@ public:
         doc = MU(fz_open_document_with_stream(ctx, "application/vnd.ms-xpsdocument", source));
         char format[80]{};
         MU(fz_lookup_metadata(ctx, doc, FZ_META_FORMAT, format, sizeof(format)));
-        if (!QByteArray(format).toLower().contains("xps")) throw QStringLiteral("不是有效的 XPS 或 OXPS 文档");
+        if (!QByteArray(format).toLower().contains("xps")) throw uiTr("不是有效的 XPS 或 OXPS 文档");
         const int n = MU(fz_count_pages(ctx, doc));
-        if (n <= 0 || n > 50000) throw QStringLiteral("文档页数无效");
+        if (n <= 0 || n > 50000) throw uiTr("文档页数无效");
         book.pdfPageCount = n;
         for (int i = 0; i < n; ++i) book.comicPages.append(QString::number(i));
         try {
@@ -376,7 +392,7 @@ public:
                 for (auto *line = block->u.t.first_line; line; line = line->next) {
                     if (!result.text.isEmpty()) result.text += QLatin1Char('\n');
                     for (auto *ch = line->first_char; ch; ch = ch->next) {
-                        if (result.spans.size() >= 400000) throw QStringLiteral("文字层过大");
+                        if (result.spans.size() >= 400000) throw uiTr("文字层过大");
                         if (ch->c <= 0 || ch->c > 0x10ffff) continue;
                         const auto bounds = fz_rect_from_quad(ch->quad);
                         const QRectF box((bounds.x0 - rect.x0) / dim.width(), (bounds.y0 - rect.y0) / dim.height(),
@@ -400,7 +416,7 @@ BookData parseXps(const QString &path)
 {
 #ifndef MOREAD_HAS_MUPDF
     Q_UNUSED(path);
-    throw BookLoadError(QStringLiteral("此安装包缺少 XPS 解码组件"));
+    throw BookLoadError(uiTr("此安装包缺少 XPS 解码组件"));
 #else
     BookData book;
     book.format = BookFormat::Xps;
@@ -409,13 +425,13 @@ BookData parseXps(const QString &path)
     book.fixedLayout = true;
     auto data = std::make_shared<XpsPages>();
     try { data->load(path, book); }
-    catch (const QString &error) { throw BookLoadError(QStringLiteral("XPS 打开失败 · ") + error); }
+    catch (const QString &error) { throw BookLoadError(uiTr("XPS 打开失败 · ") + error); }
     book.rasterSize = [data](int index) { return data->size(index); };
     book.previewPage = [data](int index, int edge) { return data->render(index, edge); };
     book.imagePage = [data](int index) { return data->render(index, 3200); };
     book.wordPage = [data](int index) { return data->words(index); };
     const auto cover = data->render(0, 1000);
-    if (cover.isNull()) throw BookLoadError(QStringLiteral("无法绘制 XPS 首页"));
+    if (cover.isNull()) throw BookLoadError(uiTr("无法绘制 XPS 首页"));
     QBuffer image(&book.cover);
     image.open(QIODevice::WriteOnly);
     cover.save(&image, "PNG");

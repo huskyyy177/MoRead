@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "../core/BookLoader.h"
 #include "../core/TextUtils.h"
 #include "../core/ZipArchive.h"
@@ -41,7 +42,7 @@ struct Ion {
 
 [[noreturn]] void malformed()
 {
-    throw BookLoadError(QStringLiteral("KFX 容器或 Ion 结构不完整"));
+    throw BookLoadError(uiTr("KFX 容器或 Ion 结构不完整"));
 }
 struct IonStream {
     QByteArrayView data;
@@ -122,9 +123,9 @@ void requirePlain(const Ion &header)
 {
     if (header.type != 13) malformed();
     if (header.field(411).number != 0)
-        throw BookLoadError(QStringLiteral("不支持带 DRM 的 KFX 文件"));
+        throw BookLoadError(uiTr("不支持带 DRM 的 KFX 文件"));
     if (header.field(410).number != 0)
-        throw BookLoadError(QStringLiteral("此 KFX 使用了不支持的容器压缩方式"));
+        throw BookLoadError(uiTr("此 KFX 使用了不支持的容器压缩方式"));
 }
 }
 
@@ -143,8 +144,8 @@ BookData parseKfx(const QString &path)
     int totalEntities = 0;
     auto consume = [&](QByteArrayView bytes) {
         if (bytes.startsWith("DRMION") || bytes.first(qMin<qsizetype>(10, bytes.size())).contains("DRMION"))
-            throw BookLoadError(QStringLiteral("KFX 分卷含数字版权保护，无法打开"));
-        if (!bytes.startsWith("CONT")) throw BookLoadError(QStringLiteral("缺少有效的 KFX 容器头"));
+            throw BookLoadError(uiTr("KFX 分卷含数字版权保护，无法打开"));
+        if (!bytes.startsWith("CONT")) throw BookLoadError(uiTr("缺少有效的 KFX 容器头"));
         const auto headSize = u32(bytes, 6);
         const auto header = sub(bytes, 0, headSize);
         const auto info = IonStream{sub(header, u32(header, 10), u32(header, 14))}.read();
@@ -177,7 +178,7 @@ BookData parseKfx(const QString &path)
                 if (body.size() <= 64 * 1024 * 1024) media.insert(keyFor(fid), body);
                 continue;
             }
-            if ((retained += body.size()) > 128u * 1024 * 1024) throw BookLoadError(QStringLiteral("KFX 正文过大"));
+            if ((retained += body.size()) > 128u * 1024 * 1024) throw BookLoadError(uiTr("KFX 正文过大"));
             auto content = IonStream{body}.read();
             // Local symbol numbers can mean different things in each volume.
             // Resolve references before merging the fragments into one book.
@@ -218,13 +219,13 @@ BookData parseKfx(const QString &path)
         }
     };
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) throw BookLoadError(QStringLiteral("无法打开 KFX 文件"));
+    if (!file.open(QIODevice::ReadOnly)) throw BookLoadError(uiTr("无法打开 KFX 文件"));
     QList<QByteArray> volumes; // Own the media views until all images have been resolved.
     if (file.peek(4).startsWith("PK")) {
         file.close();
         ZipArchive zip;
         QString error;
-        if (!zip.open(path, &error)) throw BookLoadError(QStringLiteral("KFX 分卷包打不开 · ") + error);
+        if (!zip.open(path, &error)) throw BookLoadError(uiTr("KFX 分卷包打不开 · ") + error);
         QStringList names = zip.names();
         std::sort(names.begin(), names.end());
         qint64 bytes = 0;
@@ -235,18 +236,18 @@ BookData parseKfx(const QString &path)
             const auto size = zip.entrySize(name);
             if (size <= 0) continue;
             if (volumes.size() >= 256 || (bytes += size) > (384LL << 20))
-                throw BookLoadError(QStringLiteral("KFX 分卷数量或大小超过上限"));
+                throw BookLoadError(uiTr("KFX 分卷数量或大小超过上限"));
             bool ok = false;
             auto data = zip.read(name, &ok);
-            if (!ok) throw BookLoadError(QStringLiteral("缺失或不可读取的 KFX 分卷 · ") + name);
+            if (!ok) throw BookLoadError(uiTr("缺失或不可读取的 KFX 分卷 · ") + name);
             if (!data.startsWith("CONT") && !data.left(12).contains("DRMION") && ext != u"kfx") continue;
             volumes.append(std::move(data));
             consume(volumes.constLast());
         }
-        if (volumes.isEmpty()) throw BookLoadError(QStringLiteral("压缩包中没有可读的 KFX 主卷或资源卷"));
+        if (volumes.isEmpty()) throw BookLoadError(uiTr("压缩包中没有可读的 KFX 主卷或资源卷"));
     } else {
         const auto *memory = reinterpret_cast<const char *>(file.map(0, file.size()));
-        if (!memory) throw BookLoadError(QStringLiteral("无法读取 KFX 文件"));
+        if (!memory) throw BookLoadError(uiTr("无法读取 KFX 文件"));
         consume(QByteArrayView(memory, file.size()));
     }
     const auto locateImage = [&](const QString &key) {
@@ -357,8 +358,8 @@ BookData parseKfx(const QString &path)
             append(name, combined);
         }
     }
-    if (missing > 0) throw BookLoadError(QStringLiteral("KFX 缺少正文分卷或引用的内容片段"));
-    if (book.chapters.isEmpty()) throw BookLoadError(QStringLiteral("此 KFX 容器没有可独立阅读的正文"));
+    if (missing > 0) throw BookLoadError(uiTr("KFX 缺少正文分卷或引用的内容片段"));
+    if (book.chapters.isEmpty()) throw BookLoadError(uiTr("此 KFX 容器没有可独立阅读的正文"));
     if (book.title.isEmpty()) book.title = QFileInfo(path).completeBaseName();
     addHeadingOutline(book);
     return book;

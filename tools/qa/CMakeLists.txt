@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.24)
+project(MoReadAnswer LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+foreach(flag BUILD_SHARED_LIBS LLAMA_BUILD_COMMON LLAMA_CURL LLAMA_BUILD_TESTS
+             LLAMA_BUILD_EXAMPLES LLAMA_BUILD_TOOLS LLAMA_BUILD_SERVER
+             GGML_BACKEND_DL GGML_NATIVE GGML_OPENMP GGML_LLAMAFILE GGML_ACCELERATE)
+    set(${flag} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(GGML_AVX2 ON CACHE BOOL "" FORCE)
+add_subdirectory("${LLAMA_ROOT}" llama EXCLUDE_FROM_ALL)
+add_executable(moread_answer answer.cpp)
+target_link_libraries(moread_answer PRIVATE llama)
+if(MSVC)
+    target_compile_options(moread_answer PRIVATE /utf-8 /EHsc)
+endif()

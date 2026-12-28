@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "../core/BookLoader.h"
 #include "ComicDecoder.h"
 #include "../core/HtmlConverter.h"
@@ -107,12 +108,13 @@ bool naturalLess(const QString &a, const QString &b)
 
 } // namespace
 
-BookData parseCbz(const QString &path)
+BookData parseCbz(const QString &path, ZipArchive *archive)
 {
-    ZipArchive zip;
+    ZipArchive local;
+    ZipArchive &zip = archive ? *archive : local;
     QString err;
-    if (!zip.open(path, &err))
-        throw BookLoadError(QStringLiteral("CBZ 解析失败：%1").arg(err));
+    if (archive ? !zip.isValid() : !zip.open(path, &err))
+        throw BookLoadError(uiTr("CBZ 解析失败：%1").arg(err));
 
 #ifdef MOREAD_HAS_7ZIP
     if (zip.requiresExtraCodec()) return parseComicArchive(path, BookFormat::Cbz);
@@ -141,7 +143,7 @@ BookData parseCbz(const QString &path)
     }
     std::sort(entries.begin(), entries.end(), naturalLess);
     if (entries.isEmpty())
-        throw BookLoadError(QStringLiteral("CBZ 压缩包中没有图片页面"));
+        throw BookLoadError(uiTr("CBZ 压缩包中没有图片页面"));
 
     // Decode just the first readable cover. Decode full pages on demand in
     // ReaderEngine and keep page numbers stable even if a later image is bad.
@@ -154,18 +156,19 @@ BookData parseCbz(const QString &path)
             break;
     }
     if (book.cover.isEmpty())
-        throw BookLoadError(QStringLiteral("CBZ 中没有可读取的图片"));
+        throw BookLoadError(uiTr("CBZ 中没有可读取的图片"));
     book.comicArchive = QSharedPointer<ZipArchive>::create(std::move(zip));
     return book;
 }
 
-BookData parseComicArchive(const QString &path, BookFormat format, const QString &password)
+BookData parseComicArchive(const QString &path, BookFormat format, const QString &password,QVariantMap *inventory)
 {
+    Q_UNUSED(inventory)
 #ifndef MOREAD_HAS_ARCHIVE
     Q_UNUSED(path);
     Q_UNUSED(format);
     Q_UNUSED(password);
-    throw BookLoadError(QStringLiteral("此安装包缺少 libarchive，无法读取 CBR 或 CB7"));
+    throw BookLoadError(uiTr("此安装包缺少 libarchive，无法读取 CBR 或 CB7"));
 #else
     ComicInfo info;
     struct ImageStore {
@@ -196,7 +199,7 @@ BookData parseComicArchive(const QString &path, BookFormat format, const QString
     };
     auto store = std::make_shared<ImageStore>();
     if (password.isEmpty()) {
-        if (!store->encoded.open()) throw BookLoadError(QStringLiteral("无法创建漫画临时缓存"));
+        if (!store->encoded.open()) throw BookLoadError(uiTr("无法创建漫画临时缓存"));
     } else store->privatePages.open(QIODevice::ReadWrite);
     BookData book;
     book.sourcePath = path;
@@ -223,7 +226,7 @@ BookData parseComicArchive(const QString &path, BookFormat format, const QString
         store->entries.insert(key, {start, data.size()});
         store->names.append(key);
         return true;
-    });
+    },inventory);
     if (outcome == ComicAccess::NeedsPassword) {
         book.protectedComic = true;
         return book;
@@ -232,21 +235,21 @@ BookData parseComicArchive(const QString &path, BookFormat format, const QString
     book.protectedComic = !password.isEmpty();
 #endif
     if (!decoded && (format == BookFormat::Cbz || !password.isEmpty()))
-        throw BookLoadError(QStringLiteral("此安装包缺少 7-Zip 漫画组件"));
+        throw BookLoadError(uiTr("此安装包缺少 7-Zip 漫画组件"));
     if (!decoded) {
         QFile input(path);
-        if (!input.open(QIODevice::ReadOnly)) throw BookLoadError(QStringLiteral("无法打开漫画文件"));
+        if (!input.open(QIODevice::ReadOnly)) throw BookLoadError(uiTr("无法打开漫画文件"));
         const auto *bytes = input.map(0, input.size());
-        if (!bytes) throw BookLoadError(QStringLiteral("无法读取漫画文件"));
+        if (!bytes) throw BookLoadError(uiTr("无法读取漫画文件"));
         std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), &archive_read_free);
-        if (!reader) throw BookLoadError(QStringLiteral("无法初始化漫画组件"));
+        if (!reader) throw BookLoadError(uiTr("无法初始化漫画组件"));
         if (format == BookFormat::Cb7) archive_read_support_format_7zip(reader.get());
         else {
             archive_read_support_format_rar(reader.get());
             archive_read_support_format_rar5(reader.get());
         }
         if (archive_read_open_memory(reader.get(), bytes, size_t(input.size())) != ARCHIVE_OK)
-            throw BookLoadError(QStringLiteral("漫画压缩包格式不符或目录损坏"));
+            throw BookLoadError(uiTr("漫画压缩包格式不符或目录损坏"));
         // Solid archives need a sequential pass. Store just the encoded images in a
         // single private auto-removing file. No archive entry becomes a disk path.
         archive_entry *entry = nullptr;
@@ -260,10 +263,10 @@ BookData parseComicArchive(const QString &path, BookFormat format, const QString
             const bool meta = key.endsWith(QStringLiteral("comicinfo.xml"), Qt::CaseInsensitive);
             const bool probe = !meta && !isImageEntry(key);
             if ((probe && !unnamedImage(key)) || store->entries.contains(key)) continue;
-            if (archive_entry_is_encrypted(entry) > 0) throw BookLoadError(QStringLiteral("不支持加密漫画压缩包"));
+            if (archive_entry_is_encrypted(entry) > 0) throw BookLoadError(uiTr("不支持加密漫画压缩包"));
             const auto start = store->encoded.pos();
             if (store->names.size() >= 50000 || archive_entry_size(entry) > 128LL * 1024 * 1024)
-                throw BookLoadError(QStringLiteral("漫画图片过大或页数超出限制"));
+                throw BookLoadError(uiTr("漫画图片过大或页数超出限制"));
             QByteArray xml;
             bool bad = false;
             while (true) {
@@ -271,7 +274,7 @@ BookData parseComicArchive(const QString &path, BookFormat format, const QString
                 if (n == 0) break;
                 if (n < 0) {
                     if (archive_read_data_skip(reader.get()) < ARCHIVE_WARN)
-                        throw BookLoadError(QStringLiteral("无法读取漫画图片 %1，请检查压缩方式或分卷是否齐全").arg(key));
+                        throw BookLoadError(uiTr("无法读取漫画图片 %1，请检查压缩方式或分卷是否齐全").arg(key));
                     bad = true;
                     break;
                 }
@@ -281,12 +284,12 @@ BookData parseComicArchive(const QString &path, BookFormat format, const QString
                     break;
                 }
                 if (meta) {
-                    if (xml.size() + n > 1024 * 1024) throw BookLoadError(QStringLiteral("ComicInfo 元数据过大"));
+                    if (xml.size() + n > 1024 * 1024) throw BookLoadError(uiTr("ComicInfo 元数据过大"));
                     xml.append(chunk.constData(), qsizetype(n));
                 } else if (store->encoded.pos() - start + n > 128LL * 1024 * 1024
                            || store->encoded.pos() + n > 3LL * 1024 * 1024 * 1024
                            || store->encoded.write(chunk.constData(), n) != n)
-                    throw BookLoadError(QStringLiteral("无法缓存漫画页面，文件过大或临时目录空间不足"));
+                    throw BookLoadError(uiTr("无法缓存漫画页面，文件过大或临时目录空间不足"));
             }
             if (bad) {
                 if (meta || probe) continue;
@@ -300,10 +303,10 @@ BookData parseComicArchive(const QString &path, BookFormat format, const QString
                 store->names.append(key);
             }
         }
-        if (status != ARCHIVE_EOF) throw BookLoadError(QStringLiteral("漫画目录或分卷不完整"));
+        if (status != ARCHIVE_EOF) throw BookLoadError(uiTr("漫画目录或分卷不完整"));
     }
     if (store->names.isEmpty() || (store->encoded.isOpen() && !store->encoded.flush()))
-        throw BookLoadError(QStringLiteral("没有找到可读漫画图片，或压缩方式不受支持"));
+        throw BookLoadError(uiTr("没有找到可读漫画图片，或压缩方式不受支持"));
     std::sort(store->names.begin(), store->names.end(), naturalLess);
     book.comicPages = store->names;
     info.apply(book);
@@ -317,7 +320,7 @@ BookData parseComicArchive(const QString &path, BookFormat format, const QString
             first.scaled(800, 1200, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(&cover, "PNG");
         }
     }
-    if (book.cover.isEmpty()) throw BookLoadError(QStringLiteral("压缩包里没有可解码的图片"));
+    if (book.cover.isEmpty()) throw BookLoadError(uiTr("压缩包里没有可解码的图片"));
     return book;
 #endif
 }

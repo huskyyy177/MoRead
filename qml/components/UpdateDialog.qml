@@ -24,8 +24,8 @@ Popup {
 
     function visit(download) {
         const ok = download ? checker.openDownload() : checker.openRelease()
-        feedback = ok ? (download ? "浏览器已打开。下载后请退出墨阅，再解压新版本。" : "")
-                      : "无法启动浏览器，请访问 github.com/huskyyy177/MoRead/releases"
+        feedback = ok ? (download ? qsTranslate("MoRead", "浏览器已打开。下载后请退出墨阅，再解压新版本。") : "")
+                      : qsTranslate("MoRead", "无法启动浏览器，请访问 github.com/huskyyy177/MoRead/releases")
     }
 
     component LabelLine: Text {
@@ -41,7 +41,7 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             LabelLine {
-                text: "检查更新"
+                text: qsTranslate("MoRead", "检查更新")
                 color: Theme.ink
                 font.pixelSize: 20
                 font.weight: Font.DemiBold
@@ -50,7 +50,7 @@ Popup {
                 objectName: "dismissUpdates"
                 icon: "x"
                 buttonSize: 32
-                tooltip: "关闭"
+                tooltip: qsTranslate("MoRead", "关闭")
                 onClicked: root.close()
             }
         }
@@ -84,8 +84,8 @@ Popup {
                         Accessible.name: text
                     }
                     LabelLine {
-                        text: "墨阅 MoRead  " + root.checker.currentVersion
-                              + (root.checker.published ? "    ·    正式版发布于 " + root.checker.published : "")
+                        text: qsTranslate("MoRead", "墨阅 MoRead  ") + root.checker.currentVersion
+                              + (root.checker.published ? qsTranslate("MoRead", "    ·    正式版发布于 ") + root.checker.published : "")
                         font.pixelSize: 12
                     }
                 }
@@ -112,22 +112,22 @@ Popup {
                 text: root.checker.notes
                 font { family: Theme.uiFont; pixelSize: 14 }
                 color: Theme.inkSoft
-                Accessible.name: "更新说明"
+                Accessible.name: qsTranslate("MoRead", "更新说明")
             }
         }
         LabelLine {
             color: root.feedback ? Theme.accent : Theme.inkSoft
             font.pixelSize: 12
             text: root.feedback || (root.found
-                  ? "下载后请先关闭墨阅，解压到独立目录并打开 MoRead.exe。原有本地书库会继续使用。"
-                  : "只在手动检查时访问 GitHub。不会上传书籍或阅读记录，也不会自动安装。")
+                  ? qsTranslate("MoRead", "下载后请先关闭墨阅，解压到独立目录并打开 MoRead.exe。原有本地书库会继续使用。")
+                  : qsTranslate("MoRead", "只在手动检查时访问 GitHub。不会上传书籍或阅读记录，也不会自动安装。"))
         }
         RowLayout {
             Layout.fillWidth: true
             spacing: 9
             PillButton {
                 visible: !root.waiting
-                text: "查看发布页"
+                text: qsTranslate("MoRead", "查看发布页")
                 icon: "external_link"
                 compact: true
                 primary: !root.checker.hasDownload && root.found
@@ -140,12 +140,12 @@ Popup {
                 compact: true
                 primary: false
                 outline: true
-                text: "重试"
+                text: qsTranslate("MoRead", "重试")
                 onClicked: { root.feedback = ""; root.checker.check() }
             }
             PillButton {
                 objectName: "closeUpdates"
-                text: root.waiting ? "取消检查" : "关闭"
+                text: root.waiting ? qsTranslate("MoRead", "取消检查") : qsTranslate("MoRead", "关闭")
                 compact: true
                 primary: !root.found
                 outline: !primary
@@ -154,7 +154,7 @@ Popup {
             PillButton {
                 objectName: "getWindowsUpdate"
                 visible: root.checker.hasDownload
-                text: "下载 Windows 版"
+                text: qsTranslate("MoRead", "下载 Windows 版")
                 compact: true
                 onClicked: root.visit(true)
             }

@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "../core/BookData.h"
 #include "../core/InlineTypesetter.h"
 #include "../core/BookLoader.h"
@@ -418,7 +419,7 @@ private:
                 const auto id = attrVal(e, QStringLiteral("id"));
                 const auto key = kind + id;
                 if (notes.contains(key)) {
-                    const auto caption = kind == QStringLiteral("comment") ? QStringLiteral("批注") : id;
+                    const auto caption = kind == QStringLiteral("comment") ? uiTr("批注") : id;
                     html += QStringLiteral("<sup><a href=\"#%1\">[%2]</a></sup>").arg(key.toHtmlEscaped(), caption.toHtmlEscaped());
                 }
             } else if (tag == QStringLiteral("ruby")) {
@@ -729,19 +730,20 @@ private:
 
 } // namespace
 
-BookData parseDocx(const QString &path)
+BookData parseDocx(const QString &path, ZipArchive *archive)
 {
-    ZipArchive zip;
+    ZipArchive local;
+    ZipArchive &zip = archive ? *archive : local;
     QString err;
-    if (!zip.open(path, &err))
-        throw BookLoadError(QStringLiteral("DOCX 解析失败：%1").arg(err));
+    if (archive ? !zip.isValid() : !zip.open(path, &err))
+        throw BookLoadError(uiTr("DOCX 解析失败：%1").arg(err));
     const QByteArray docBytes = zip.read(QStringLiteral("word/document.xml"));
     if (docBytes.isEmpty())
-        throw BookLoadError(QStringLiteral("不是有效的 DOCX 文件（缺少 word/document.xml）"));
+        throw BookLoadError(uiTr("不是有效的 DOCX 文件（缺少 word/document.xml）"));
 
     QDomDocument doc;
     if (!parseDom(docBytes, doc))
-        throw BookLoadError(QStringLiteral("DOCX 正文 XML 无法解析"));
+        throw BookLoadError(uiTr("DOCX 正文 XML 无法解析"));
     const QDomElement root = doc.documentElement();
     QDomElement body;
     for (QDomNode n = root.firstChild(); !n.isNull(); n = n.nextSibling()) {
@@ -751,7 +753,7 @@ BookData parseDocx(const QString &path)
         }
     }
     if (body.isNull())
-        throw BookLoadError(QStringLiteral("DOCX 缺少正文内容"));
+        throw BookLoadError(uiTr("DOCX 缺少正文内容"));
 
     BookData book;
     book.format = BookFormat::Docx;
@@ -868,7 +870,7 @@ BookData parseDocx(const QString &path)
     renderer.renderBody(body, book.title);
 
     if (book.chapters.isEmpty())
-        throw BookLoadError(QStringLiteral("DOCX 中没有找到正文内容"));
+        throw BookLoadError(uiTr("DOCX 中没有找到正文内容"));
     if (book.author.isEmpty())
         book.author = QStringLiteral("佚名");
 

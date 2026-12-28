@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "UpdateChecker.h"
 
 #include <QDateTime>
@@ -86,7 +87,7 @@ void UpdateChecker::check()
     if (!m_network) m_network = new QNetworkAccessManager(this);
     m_release = {};
     request(false);
-    setState(QStringLiteral("checking"), QStringLiteral("正在查询 GitHub 正式发布版本…"));
+    setState(QStringLiteral("checking"), uiTr("正在查询 GitHub 正式发布版本…"));
 }
 
 void UpdateChecker::cancel()
@@ -142,23 +143,23 @@ void UpdateChecker::complete(QNetworkReply *reply, bool useWeb)
             const auto target = reply->url().resolved(redirect);
             m_release = ReleaseInfo::fromTagUrl(target, currentVersion());
             if (target == QUrl(releases)) {
-                setState(QStringLiteral("empty"), QStringLiteral("暂时没有可用的正式发布版本。"));
+                setState(QStringLiteral("empty"), uiTr("暂时没有可用的正式发布版本。"));
                 return;
             }
         }
         if (m_release.version.isEmpty()) {
             setState(QStringLiteral("error"), status == 403 || status == 429
-                ? QStringLiteral("GitHub 暂时限制了请求，请稍后再试或查看发布页。")
-                : QStringLiteral("未能读取最新版本。请检查网络连接，或直接查看发布页。"));
+                ? uiTr("GitHub 暂时限制了请求，请稍后再试或查看发布页。")
+                : uiTr("未能读取最新版本。请检查网络连接，或直接查看发布页。"));
             return;
         }
     }
 
     if (m_release.newer) {
-        setState(QStringLiteral("available"), QStringLiteral("发现新版本 %1").arg(m_release.version));
+        setState(QStringLiteral("available"), uiTr("发现新版本 %1").arg(m_release.version));
     } else {
         setState(QStringLiteral("current"), m_release.version == currentVersion()
-            ? QStringLiteral("已是最新版本") : QStringLiteral("当前版本比最新正式版更新"));
+            ? uiTr("已是最新版本") : uiTr("当前版本比最新正式版更新"));
     }
 }
 

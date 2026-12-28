@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs as Dialogs
 import MoRead 1.0
 import "../components"
 
@@ -13,6 +14,8 @@ Item {
     readonly property bool tinyPane: width < 594
     property string pointerTool: "select"
     readonly property bool pictureBook: reader.fixedLayout && !reader.hasFixedText
+    readonly property bool canSelectText: !pictureBook && (!reader.isPdf || !!reader.pdfInfo.canCopy)
+    onCanSelectTextChanged: if (!canSelectText && pointerTool === "select") pointerTool = "hand"
     readonly property bool rtlPages: reader.rightToLeftPages
     function turnFromEdge(right) {
         if (right !== rtlPages) reader.nextPage()
@@ -22,22 +25,69 @@ Item {
     signal shelfRequested()
     signal checkUpdatesRequested()
     signal settingsRequested(int which)
+    signal inspectionRequested()
     signal discardPdfApproved(bool windowClose)
     function guardPdf(windowClose) { return pdfTools.guardClose(windowClose) }
+    Loader {
+        id: cssLoader
+        active: false
+        sourceComponent: PublicationWindow {
+            engine: root.reader
+            onClosing: releaseExternal.start()
+        }
+    }
+    Loader {
+        id: inlineCss
+        active: false
+        visible: root.currentPane
+        anchors.fill: parent
+        z: 2000
+        sourceComponent: PublicationHost {
+            engine: root.reader
+            onDismissed: releaseInline.start()
+        }
+    }
+    Timer {
+        id: releaseInline
+        interval: 0
+        onTriggered: {
+            inlineCss.active = false
+            if (root.visible && root.currentPane) root.forceActiveFocus()
+        }
+    }
+    Timer { id: releaseExternal; interval: 0; onTriggered: cssLoader.active = false }
+    onInSplitChanged: if (inSplit && inlineCss.item) inlineCss.item.finish()
+    function openCss(detached = false) {
+        if (!reader.publication.supported || inlineCss.active) return
+        if (!detached && !cssLoader.active && !inSplit && width >= 610 && height >= 395 &&
+                Qt.platform.os === "windows" && Qt.platform.pluginName !== "offscreen") {
+            inlineCss.active = true
+            if (inlineCss.item) {
+                inlineCss.item.forceActiveFocus()
+                return
+            }
+            inlineCss.active = false
+        }
+        cssLoader.active = true
+        if (cssLoader.item) { cssLoader.item.show(); cssLoader.item.raise(); cssLoader.item.requestActivate() }
+    }
     OcrPanel {
         id: ocr
         engine: root.reader
         onSettingsRequested: root.settingsRequested(5)
-        onCopied: root.toast("已复制识别文字", "circle_check")
+        onCopied: root.toast(qsTranslate("MoRead", "已复制识别文字"), "circle_check")
     }
     PdfTools {
         id: pdfTools
         engine: root.reader
+        onInspectionRequested: root.inspectionRequested()
         onDiscardApproved: (windowClose) => root.discardPdfApproved(windowClose)
     }
     ExtensionCenter {
         id: extensionCenter
         engine: root.reader
+        onSearchRequested: query => root.searchFor(query)
+        onInspectionRequested: root.inspectionRequested()
         onCompleted: (message) => { if (message) root.toast(message, "circle_check") }
     }
     AccessibleReader {
@@ -70,8 +120,10 @@ Item {
 
     function chooseTool(tool) {
         if (reader.penMode) reader.setPenMode(false)
+        if (reader.recipientPdf) tool = "hand"
         if (tool === "area" && !reader.fixedLayout) tool = "select"
         if (tool === "select" && pictureBook) tool = "area"
+        if (tool === "select" && !canSelectText) tool = "hand"
         if (pointerTool !== tool) reader.clearSelection()
         pointerTool = tool
         root.forceActiveFocus()
@@ -92,7 +144,8 @@ Item {
     property var marginBase: ({})
     readonly property bool dialogOpen: ocr.visible || notePopup.visible || passwordPopup.visible || clearInkPopup.visible || marginConflict.visible
                                        || extraTools.visible || pdfTools.opened || accessibleReader.visible || extensionCenter.opened
-    readonly property bool canUseShortcuts: currentPane && visible && !library.busy && reader.hasBook && !reader.pdfPasswordRequired
+    readonly property bool canUseShortcuts: currentPane && visible && !(inlineCss.item && inlineCss.item.visible)
+                                            && !library.busy && reader.hasBook && !reader.pdfPasswordRequired
                                             && activePanel.length === 0 && !dialogOpen
                                             && !pageInput.activeFocus && !marginText.activeFocus && !lookupPane.editing
     onThumbOpenChanged: {
@@ -140,7 +193,7 @@ Item {
             return
         }
         if (reader.selectedIsImage || reader.selectedIsPageArea) {
-            root.toast("请选择可查词的文字", "info")
+            root.toast(qsTranslate("MoRead", "请选择可查词的文字"), "info")
             return
         }
         reader.lookupText(reader.selectedText)
@@ -182,6 +235,7 @@ Item {
     }
 
     function prepareToLeave(closingWindow) {
+        if (inlineCss.item) inlineCss.item.finish()
         if (notePopup.visible && !notePopup.requestClose(closingWindow))
             return false
         return flushMargin()
@@ -218,7 +272,7 @@ Item {
             if (original && ours.startsWith(original) && theirs.startsWith(original))
                 ours = theirs + "\n" + ours.slice(original.length)
             else
-                ours += "\n\n—— 另一窗口的边注 ——\n\n" + theirs
+                ours += qsTranslate("MoRead", "\n\n—— 另一窗口的边注 ——\n\n") + theirs
         }
         var strokes = (other.strokes || []).slice()
         var seen = ({})
@@ -233,7 +287,7 @@ Item {
         marginCanvas.requestPaint()
         marginLoading = false
         marginDirty = true
-        if (flushMargin()) root.toast("已合并并保存两份边注", "circle_check")
+        if (flushMargin()) root.toast(qsTranslate("MoRead", "已合并并保存两份边注"), "circle_check")
     }
 
     function appendLookupToNote() {
@@ -279,7 +333,7 @@ Item {
             return
         var id = reader.addAnnotationFromSelection(type, root.selColor, "")
         if (id.length > 0) {
-            root.toast(type === "underline" ? "已添加下划线" : "已添加高亮", "highlighter")
+            root.toast(type === "underline" ? qsTranslate("MoRead", "已添加下划线") : qsTranslate("MoRead", "已添加高亮"), "highlighter")
             root.selColor = "yellow"
         }
     }
@@ -297,15 +351,15 @@ Item {
         Qt.inputMethod.commit()
         if (notePopup.editingId.length > 0) {
             if (notePopup.conflict && noteArea.text.trim().length === 0) {
-                notePopup.errorText = "请先写下要另存的笔记内容"
+                notePopup.errorText = qsTranslate("MoRead", "请先写下要另存的笔记内容")
                 return
             }
             if (notePopup.conflict) {
                 if (!reader.saveNoteCopy(notePopup.original, noteArea.text)) {
-                    notePopup.errorText = "另存失败，请复制保留文字并检查书库。"
+                    notePopup.errorText = qsTranslate("MoRead", "另存失败，请复制保留文字并检查书库。")
                     return
                 }
-                root.toast("已保留原记录并另存笔记", "highlighter")
+                root.toast(qsTranslate("MoRead", "已保留原记录并另存笔记"), "highlighter")
                 notePopup.finish()
                 return
             }
@@ -319,28 +373,28 @@ Item {
                     notePopup.errorText = ""
                     return
                 }
-                notePopup.errorText = "保存失败，已保留输入。请检查书库后重试。"
+                notePopup.errorText = qsTranslate("MoRead", "保存失败，已保留输入。请检查书库后重试。")
                 return
             }
-            root.toast("笔记已更新", "highlighter")
+            root.toast(qsTranslate("MoRead", "笔记已更新"), "highlighter")
             notePopup.finish()
             return
         }
         if (!reader.hasSelection) {
-            notePopup.errorText = "选区已失效，请复制笔记后重新划选。"
+            notePopup.errorText = qsTranslate("MoRead", "选区已失效，请复制笔记后重新划选。")
             return
         }
         if (noteArea.text.trim().length === 0) {
-            notePopup.errorText = "请先写下笔记内容"
+            notePopup.errorText = qsTranslate("MoRead", "请先写下笔记内容")
             return
         }
         var saved = reader.addAnnotationFromSelection("note", root.selColor, noteArea.text)
         if (saved.length > 0) {
-            root.toast("已保存笔记", "highlighter")
+            root.toast(qsTranslate("MoRead", "已保存笔记"), "highlighter")
             root.selColor = "yellow"
             notePopup.finish()
         } else {
-            notePopup.errorText = "保存失败，已保留输入。请检查书库后重试。"
+            notePopup.errorText = qsTranslate("MoRead", "保存失败，已保留输入。请检查书库后重试。")
         }
     }
 
@@ -376,7 +430,7 @@ Item {
         if (!ok && reader.hasBook)
             return false
         bookId = id
-        pointerTool = pictureBook ? "hand" : "select"
+        pointerTool = canSelectText ? "select" : "hand"
         thumbOpen = false
         marginOpen = false
         activePanel = ""
@@ -393,6 +447,12 @@ Item {
                 root.toast(reader.errorMessage, "info")
         }
         function onPasswordChanged() {
+            if (reader.recipientPdf && !reader.pdfPasswordRequired && passwordPopup.visible) {
+                root.pointerTool = "hand"
+                passwordPopup.close()
+                root.toast(qsTranslate("MoRead", "已用证书打开 · 只读"), "check")
+                return
+            }
             if (reader.pdfPasswordRequired && !passwordPopup.visible)
                 Qt.callLater(function() {
                     if (reader.pdfPasswordRequired)
@@ -400,7 +460,7 @@ Item {
                 })
         }
         function onOcrChanged() {
-            if (reader.ocrHere && reader.fixedLayout && root.pointerTool === "hand" && !reader.penMode && !reader.canPan)
+            if (root.canSelectText && reader.ocrHere && reader.fixedLayout && root.pointerTool === "hand" && !reader.penMode && !reader.canPan)
                 root.pointerTool = "select"
         }
         function onFootnoteChanged() {
@@ -412,6 +472,7 @@ Item {
             }
         }
         function onCurrentPageChanged() {
+            if (root.visible && library.preferences.readerAnnouncements) pageAnnouncement.restart()
             if (reader.footnoteVisible)
                 reader.closeFootnote()
         }
@@ -445,6 +506,14 @@ Item {
         opacity: 0.20
     }
 
+    Timer {
+        id: pageAnnouncement
+        interval: 360
+        onTriggered: if (root.visible && root.currentPane && reader.hasBook && !accessibleReader.visible &&
+                         library.preferences.readerAnnouncements && root.Window.window && root.Window.window.active)
+            stage.Accessible.announce(reader.title + " · " + reader.locationText)
+    }
+
     // Reading stage.
     Item {
         id: stage
@@ -460,7 +529,7 @@ Item {
 
         Accessible.role: Accessible.StaticText
         Accessible.name: reader.title + " " + reader.locationText
-        Accessible.description: activeFocus ? reader.accessiblePageText : "按 F6 进入键盘文本阅读"
+        Accessible.description: activeFocus ? reader.accessiblePageText : qsTranslate("MoRead", "按 F6 进入键盘文本阅读")
         activeFocusOnTab: true
         Accessible.onPressAction: accessibleReader.open()
         Keys.onReturnPressed: accessibleReader.open()
@@ -816,7 +885,7 @@ Item {
                 radius: 20
                 iconColor: root.tc.text
                 hoverBg: "transparent"
-                tooltip: root.rtlPages ? root.keyHint("下一页", "nextPage") : root.keyHint("上一页", "prevPage")
+                tooltip: root.rtlPages ? root.keyHint(qsTranslate("MoRead", "下一页"), "nextPage") : root.keyHint(qsTranslate("MoRead", "上一页"), "prevPage")
                 onClicked: root.turnFromEdge(false)
             }
         }
@@ -839,7 +908,7 @@ Item {
                 radius: 20
                 iconColor: root.tc.text
                 hoverBg: "transparent"
-                tooltip: root.rtlPages ? root.keyHint("上一页", "prevPage") : root.keyHint("下一页", "nextPage")
+                tooltip: root.rtlPages ? root.keyHint(qsTranslate("MoRead", "上一页"), "prevPage") : root.keyHint(qsTranslate("MoRead", "下一页"), "nextPage")
                 onClicked: root.turnFromEdge(true)
             }
         }
@@ -920,7 +989,7 @@ Item {
                 iconSize: 20
                 iconColor: root.tc.text
                 hoverBg: root.softHover
-                tooltip: "返回书架并保留标签 (Ctrl+T)"
+                tooltip: qsTranslate("MoRead", "返回书架并保留标签 (Ctrl+T)")
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: root.shelfRequested()
             }
@@ -931,7 +1000,7 @@ Item {
                 iconSize: 18
                 iconColor: root.tc.text
                 hoverBg: root.softHover
-                tooltip: root.keyHint("后退", "back")
+                tooltip: root.keyHint(qsTranslate("MoRead", "后退"), "back")
                 Layout.alignment: Qt.AlignVCenter
                 Layout.leftMargin: 2
                 onClicked: reader.goBack()
@@ -942,7 +1011,7 @@ Item {
                 iconSize: 18
                 iconColor: root.tc.text
                 hoverBg: root.softHover
-                tooltip: root.keyHint("前进", "forward")
+                tooltip: root.keyHint(qsTranslate("MoRead", "前进"), "forward")
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: reader.goForward()
             }
@@ -967,7 +1036,7 @@ Item {
                 spacing: 1
                 Text {
                     width: parent.width
-                    text: reader.title.length > 0 ? reader.title : "正在打开…"
+                    text: reader.title.length > 0 ? reader.title : qsTranslate("MoRead", "正在打开…")
                     textFormat: Text.PlainText
                     color: root.tc.text
                     font.family: Theme.uiFont
@@ -981,7 +1050,10 @@ Item {
                     textFormat: Text.PlainText
                     text: {
                         if (!reader.hasBook) return ""
-                        var s = reader.author + "  ·  " + reader.formatLabel
+                        if (reader.recipientPdf) return qsTranslate("MoRead", "证书加密 PDF · 只读")
+                        const author = reader.author === "未知作者" ? qsTranslate("MoRead", "未知作者")
+                                     : reader.author === "佚名" ? qsTranslate("MoRead", "佚名") : reader.author
+                        var s = author + "  ·  " + reader.formatLabel
                         var ch = reader.currentChapterTitle
                         if (ch.length > 0 && ch !== reader.title)
                             s += "  /  " + ch
@@ -1006,18 +1078,18 @@ Item {
                     anchors.centerIn: parent
                     spacing: 2
                     PointerButton {
-                        visible: !root.pictureBook
-                        tool: "select"; title: "选字"; symbol: "select_text"
-                        hint: root.keyHint("选择文字", "selectTool") + " · 放大后左键拖选，中键临时平移"
+                        visible: root.canSelectText
+                        tool: "select"; title: qsTranslate("MoRead", "选字"); symbol: "select_text"
+                        hint: root.keyHint(qsTranslate("MoRead", "选择文字"), "selectTool") + qsTranslate("MoRead", " · 放大后左键拖选，中键临时平移")
                     }
                     PointerButton {
-                        tool: "hand"; title: "拖动"; symbol: "drag_hand"
-                        hint: root.keyHint("拖动页面", "handTool") + " · 按住 Ctrl 临时选字"
+                        tool: "hand"; title: qsTranslate("MoRead", "拖动"); symbol: "drag_hand"
+                        hint: root.keyHint(qsTranslate("MoRead", "拖动页面"), "handTool") + qsTranslate("MoRead", " · 按住 Ctrl 临时选字")
                     }
                     PointerButton {
-                        visible: reader.fixedLayout
-                        tool: "area"; title: "框选"; symbol: "selection_box"
-                        hint: root.keyHint("框选页面区域", "areaTool") + " · 也可按住 Shift 拖动"
+                        visible: reader.fixedLayout && !reader.recipientPdf
+                        tool: "area"; title: qsTranslate("MoRead", "框选"); symbol: "selection_box"
+                        hint: root.keyHint(qsTranslate("MoRead", "框选页面区域"), "areaTool") + qsTranslate("MoRead", " · 也可按住 Shift 拖动")
                     }
                 }
             }
@@ -1035,10 +1107,11 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: root.activePanel === "toc"
-                    tooltip: "目录"
+                    tooltip: qsTranslate("MoRead", "目录")
                     onClicked: root.togglePanel("toc")
                 }
                 ReaderButton {
+                    visible: !reader.recipientPdf
                     icon: "search"
                     iconSize: 19
                     iconColor: root.tc.text
@@ -1046,7 +1119,7 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: root.activePanel === "search"
-                    tooltip: root.keyHint("全文搜索", "search")
+                    tooltip: root.keyHint(qsTranslate("MoRead", "全文搜索"), "search")
                     onClicked: root.togglePanel("search")
                 }
                 ReaderButton {
@@ -1058,7 +1131,7 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: reader.bookmarked
-                    tooltip: root.keyHint(reader.bookmarked ? "移除当前页书签" : "为当前页添加书签", "bookmark")
+                    tooltip: root.keyHint(reader.bookmarked ? qsTranslate("MoRead", "移除当前页书签") : qsTranslate("MoRead", "为当前页添加书签"), "bookmark")
                     onClicked: reader.toggleBookmark()
                 }
                 ReaderButton {
@@ -1070,7 +1143,7 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: root.activePanel === "bookmarks"
-                    tooltip: "书签列表"
+                    tooltip: qsTranslate("MoRead", "书签列表")
                     onClicked: root.togglePanel("bookmarks")
                 }
                 ReaderButton {
@@ -1082,11 +1155,11 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: root.activePanel === "annotations"
-                    tooltip: "标注与笔记 (" + reader.annotationCount + ")"
+                    tooltip: qsTranslate("MoRead", "标注与笔记 (") + reader.annotationCount + ")"
                     onClicked: root.togglePanel("annotations")
                 }
                 ReaderButton {
-                    visible: root.width >= 805
+                    visible: root.width >= 805 && !reader.recipientPdf
                     icon: "feather"
                     iconSize: 19
                     iconColor: root.tc.text
@@ -1094,7 +1167,7 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: reader.penMode
-                    tooltip: reader.penMode ? "退出画笔 (Esc)" : root.keyHint("画笔", "pen")
+                    tooltip: reader.penMode ? qsTranslate("MoRead", "退出画笔 (Esc)") : root.keyHint(qsTranslate("MoRead", "画笔"), "pen")
                     onClicked: reader.setPenMode(!reader.penMode)
                 }
                 ReaderButton {
@@ -1106,7 +1179,7 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: reader.continuous
-                    tooltip: root.keyHint(reader.continuous ? "切回分页" : "连续滚动阅读", "continuous")
+                    tooltip: root.keyHint(reader.continuous ? qsTranslate("MoRead", "切回分页") : qsTranslate("MoRead", "连续滚动阅读"), "continuous")
                     onClicked: reader.setContinuous(!reader.continuous)
                 }
                 ReaderButton {
@@ -1119,18 +1192,18 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: reader.ocrHere || (library.ocr.busy && library.ocr.book === reader.bookId)
-                    tooltip: active && library.ocr.busy ? library.ocr.status : "文字识别 · 本页与整本"
+                    tooltip: active && library.ocr.busy ? library.ocr.status : qsTranslate("MoRead", "文字识别 · 本页与整本")
                     onClicked: ocr.show()
                 }
                 ReaderButton {
-                    visible: !root.compactPane && reader.isPdf
+                    visible: !root.compactPane && reader.isPdf && !reader.recipientPdf
                     objectName: "pdfToolsButton"
                     icon: "pdf_edit"
                     iconSize: 19
                     iconColor: root.tc.text
                     hoverBg: root.softHover
                     active: !!reader.pdfInfo.changed
-                    tooltip: "PDF 工具 · 内嵌批注、表单、图层与写回 (Ctrl+S)"
+                    tooltip: qsTranslate("MoRead", "PDF 工具 · 内嵌批注、表单、图层与写回 (Ctrl+S)")
                     onClicked: pdfTools.open()
                 }
                 ReaderButton {
@@ -1143,7 +1216,7 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: root.thumbOpen
-                    tooltip: "页面缩略图"
+                    tooltip: qsTranslate("MoRead", "页面缩略图")
                     onClicked: root.thumbOpen = !root.thumbOpen
                 }
                 ReaderButton {
@@ -1152,7 +1225,7 @@ Item {
                     iconSize: 19
                     iconColor: root.tc.text
                     hoverBg: root.softHover
-                    tooltip: root.keyHint("划词查词 / 翻译", "lookup")
+                    tooltip: root.keyHint(qsTranslate("MoRead", "划词查词 / 翻译"), "lookup")
                     onClicked: root.openLookup()
                 }
                 ReaderButton {
@@ -1165,11 +1238,11 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: root.marginOpen
-                    tooltip: "边注栏：划词翻译、打字与手绘"
+                    tooltip: qsTranslate("MoRead", "边注栏：划词翻译、打字与手绘")
                     onClicked: root.marginOpen = !root.marginOpen
                 }
                 ReaderButton {
-                    visible: root.width >= 1160
+                    visible: root.width >= 1160 && !reader.recipientPdf
                     icon: "book_audio"
                     iconSize: 19
                     iconColor: root.tc.text
@@ -1177,7 +1250,7 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: reader.speaking
-                    tooltip: reader.speaking ? "停止朗读" : "朗读当前页 / 选中文字"
+                    tooltip: reader.speaking ? qsTranslate("MoRead", "停止朗读") : qsTranslate("MoRead", "朗读当前页 / 选中文字")
                     onClicked: {
                         if (reader.speaking)
                             reader.stopSpeaking()
@@ -1194,7 +1267,7 @@ Item {
                     iconColor: root.tc.text
                     hoverBg: root.softHover
                     active: reader.focusMode
-                    tooltip: reader.focusMode ? "退出专注模式 (Esc)" : "专注模式：隐藏全部工具栏"
+                    tooltip: reader.focusMode ? qsTranslate("MoRead", "退出专注模式 (Esc)") : qsTranslate("MoRead", "专注模式：隐藏全部工具栏")
                     onClicked: reader.setFocusMode(!reader.focusMode)
                 }
 
@@ -1213,7 +1286,7 @@ Item {
                     iconSize: 17
                     iconColor: root.tc.text
                     hoverBg: root.softHover
-                    tooltip: root.keyHint("缩小", "zoomOut")
+                    tooltip: root.keyHint(qsTranslate("MoRead", "缩小"), "zoomOut")
                     onClicked: reader.zoomOut()
                 }
                 Rectangle {
@@ -1239,9 +1312,9 @@ Item {
                         onClicked: reader.resetZoom()
                     }
                     ToolTip.visible: zoomMouse.containsMouse
-                    ToolTip.text: root.keyHint("恢复默认缩放", "resetZoom")
+                    ToolTip.text: root.keyHint(qsTranslate("MoRead", "恢复默认缩放"), "resetZoom")
                                   + (reader.formatLabel === "PDF" && reader.canPan
-                                     ? "\n选字工具直接拖选，中键平移，Shift 框选区域" : "")
+                                     ? qsTranslate("MoRead", "\n选字工具直接拖选，中键平移，Shift 框选区域") : "")
                     ToolTip.delay: 550
                 }
                 ReaderButton {
@@ -1249,7 +1322,7 @@ Item {
                     iconSize: 17
                     iconColor: root.tc.text
                     hoverBg: root.softHover
-                    tooltip: root.keyHint("放大", "zoomIn")
+                    tooltip: root.keyHint(qsTranslate("MoRead", "放大"), "zoomIn")
                     onClicked: reader.zoomIn()
                 }
                 ReaderButton {
@@ -1261,7 +1334,7 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: reader.fitWidth
-                    tooltip: root.keyHint(reader.fitWidth ? "适合页面" : "适合宽度", "fitWidth")
+                    tooltip: root.keyHint(reader.fitWidth ? qsTranslate("MoRead", "适合页面") : qsTranslate("MoRead", "适合宽度"), "fitWidth")
                     onClicked: reader.setFitWidth(!reader.fitWidth)
                 }
                 ReaderButton {
@@ -1270,7 +1343,7 @@ Item {
                     iconSize: 17
                     iconColor: root.tc.text
                     hoverBg: root.softHover
-                    tooltip: root.keyHint("顺时针旋转 90°", "rotate")
+                    tooltip: root.keyHint(qsTranslate("MoRead", "顺时针旋转 90°"), "rotate")
                     onClicked: reader.rotateClockwise()
                 }
 
@@ -1294,7 +1367,7 @@ Item {
                     activeBg: root.accentTint
                     activeColor: root.tc.accent
                     active: root.activePanel === "settings"
-                    tooltip: "排版与主题"
+                    tooltip: qsTranslate("MoRead", "排版与主题")
                     onClicked: root.togglePanel("settings")
                 }
                 ReaderButton {
@@ -1304,14 +1377,14 @@ Item {
                     iconSize: 18
                     iconColor: root.tc.text
                     hoverBg: root.softHover
-                    tooltip: "全屏 (F11)"
+                    tooltip: qsTranslate("MoRead", "全屏 (F11)")
                     onClicked: root.fullscreenRequested()
                 }
                 ReaderButton {
                     id: moreButton
                     objectName: "readingMore"
                     icon: "more_horizontal"
-                    tooltip: "更多阅读工具"
+                    tooltip: qsTranslate("MoRead", "更多阅读工具")
                     iconColor: root.tc.text
                     hoverBg: root.softHover
                     onClicked: extraTools.popup()
@@ -1332,35 +1405,39 @@ Item {
                             boundsBehavior: Flickable.StopAtBounds
                             ScrollBar.vertical: ScrollBar {}
                         }
-                        MenuItem { text: "文本阅读与键盘选字  F6"; onTriggered: accessibleReader.open() }
-                        MenuItem { text: "阅读扩展  Ctrl+Shift+P"; onTriggered: extensionCenter.open() }
-                        MenuItem { text: "文字识别 · OCR"; enabled: reader.ocrSupported; onTriggered: ocr.show() }
-                        MenuItem { text: "PDF 工具与写回"; enabled: reader.isPdf; onTriggered: pdfTools.open() }
-                        MenuItem { text: "目录"; onTriggered: root.togglePanel("toc") }
-                        MenuItem { text: reader.bookmarked ? "移除本页书签" : "添加书签"; onTriggered: reader.toggleBookmark() }
-                        MenuItem { text: "书签列表"; onTriggered: root.togglePanel("bookmarks") }
-                        MenuItem { text: "标注与笔记"; onTriggered: root.togglePanel("annotations") }
-                        MenuItem { text: "应用设置    Ctrl+,"; onTriggered: root.settingsRequested(0) }
-                        MenuItem { text: "排版与主题"; onTriggered: root.togglePanel("settings") }
-                        MenuItem { text: reader.penMode ? "退出画笔" : "画笔"; onTriggered: reader.setPenMode(!reader.penMode) }
-                        MenuItem { text: "划词查词 / 翻译"; onTriggered: root.openLookup() }
-                        MenuItem { text: root.marginOpen ? "关闭边注栏" : "打开边注栏"; onTriggered: root.marginOpen = !root.marginOpen }
+                        MenuItem { text: qsTranslate("MoRead", "文本阅读与键盘选字  F6"); enabled: !reader.recipientPdf; onTriggered: accessibleReader.open() }
+                        MenuItem { text: qsTranslate("MoRead", "文档检查…  Ctrl+Shift+I"); onTriggered: root.inspectionRequested() }
+                        MenuItem { text: qsTranslate("MoRead", "阅读扩展  Ctrl+Shift+P"); onTriggered: extensionCenter.open() }
+                        MenuItem { text: qsTranslate("MoRead", "EPUB 原书排版 · CSS"); visible: reader.publication.supported; height: visible ? implicitHeight : 0; onTriggered: root.openCss() }
+                        MenuItem { text: qsTranslate("MoRead", "在独立窗口打开原书排版"); visible: reader.publication.supported; height: visible ? implicitHeight : 0; onTriggered: root.openCss(true) }
+                        MenuItem { text: qsTranslate("MoRead", "文字识别 · OCR"); enabled: reader.ocrSupported; onTriggered: ocr.show() }
+                        MenuItem { text: qsTranslate("MoRead", "PDF 工具与写回"); enabled: reader.isPdf && !reader.recipientPdf; onTriggered: pdfTools.open() }
+                        MenuItem { text: qsTranslate("MoRead", "目录"); onTriggered: root.togglePanel("toc") }
+                        MenuItem { text: reader.bookmarked ? qsTranslate("MoRead", "移除本页书签") : qsTranslate("MoRead", "添加书签"); onTriggered: reader.toggleBookmark() }
+                        MenuItem { text: qsTranslate("MoRead", "书签列表"); onTriggered: root.togglePanel("bookmarks") }
+                        MenuItem { text: qsTranslate("MoRead", "标注与笔记"); onTriggered: root.togglePanel("annotations") }
+                        MenuItem { text: qsTranslate("MoRead", "应用设置    Ctrl+,"); onTriggered: root.settingsRequested(0) }
+                        MenuItem { text: qsTranslate("MoRead", "排版与主题"); onTriggered: root.togglePanel("settings") }
+                        MenuItem { text: reader.penMode ? qsTranslate("MoRead", "退出画笔") : qsTranslate("MoRead", "画笔"); enabled: !reader.recipientPdf; onTriggered: reader.setPenMode(!reader.penMode) }
+                        MenuItem { text: qsTranslate("MoRead", "划词查词 / 翻译"); onTriggered: root.openLookup() }
+                        MenuItem { text: root.marginOpen ? qsTranslate("MoRead", "关闭边注栏") : qsTranslate("MoRead", "打开边注栏"); onTriggered: root.marginOpen = !root.marginOpen }
                         MenuItem {
-                            text: reader.speaking ? "停止朗读" : "朗读选区或当前页"
+                            text: reader.speaking ? qsTranslate("MoRead", "停止朗读") : qsTranslate("MoRead", "朗读选区或当前页")
+                            enabled: !reader.recipientPdf
                             onTriggered: {
                                 if (reader.speaking) reader.stopSpeaking()
                                 else if (reader.hasSelection) reader.speakSelection()
                                 else reader.speakCurrentPage()
                             }
                         }
-                        MenuItem { text: reader.continuous ? "切回分页" : "连续滚动"; onTriggered: reader.setContinuous(!reader.continuous) }
-                        MenuItem { text: "页面缩略图"; enabled: reader.fixedLayout; onTriggered: root.thumbOpen = !root.thumbOpen }
-                        MenuItem { text: reader.fitWidth ? "适合页面" : "适合宽度"; enabled: reader.fixedLayout; onTriggered: reader.setFitWidth(!reader.fitWidth) }
-                        MenuItem { text: "顺时针旋转 90°"; enabled: reader.fixedLayout; onTriggered: reader.rotateClockwise() }
-                        MenuItem { text: "后退"; enabled: reader.canGoBack; onTriggered: reader.goBack() }
-                        MenuItem { text: "前进"; enabled: reader.canGoForward; onTriggered: reader.goForward() }
-                        MenuItem { text: "专注模式"; onTriggered: reader.setFocusMode(true) }
-                        MenuItem { text: "切换全屏"; onTriggered: root.fullscreenRequested() }
+                        MenuItem { text: reader.continuous ? qsTranslate("MoRead", "切回分页") : qsTranslate("MoRead", "连续滚动"); onTriggered: reader.setContinuous(!reader.continuous) }
+                        MenuItem { text: qsTranslate("MoRead", "页面缩略图"); enabled: reader.fixedLayout; onTriggered: root.thumbOpen = !root.thumbOpen }
+                        MenuItem { text: reader.fitWidth ? qsTranslate("MoRead", "适合页面") : qsTranslate("MoRead", "适合宽度"); enabled: reader.fixedLayout; onTriggered: reader.setFitWidth(!reader.fitWidth) }
+                        MenuItem { text: qsTranslate("MoRead", "顺时针旋转 90°"); enabled: reader.fixedLayout; onTriggered: reader.rotateClockwise() }
+                        MenuItem { text: qsTranslate("MoRead", "后退"); enabled: reader.canGoBack; onTriggered: reader.goBack() }
+                        MenuItem { text: qsTranslate("MoRead", "前进"); enabled: reader.canGoForward; onTriggered: reader.goForward() }
+                        MenuItem { text: qsTranslate("MoRead", "专注模式"); onTriggered: reader.setFocusMode(true) }
+                        MenuItem { text: qsTranslate("MoRead", "切换全屏"); onTriggered: root.fullscreenRequested() }
                     }
                 }
             }
@@ -1397,7 +1474,7 @@ Item {
                         if (reader.fixedLayout)
                             return reader.currentChapterTitle
                         if (reader.chapterPageCount > 0)
-                            return reader.currentChapterTitle + "  ·  本章 " + reader.chapterPage + " / " + reader.chapterPageCount
+                            return reader.currentChapterTitle + qsTranslate("MoRead", "  ·  本章 ") + reader.chapterPage + " / " + reader.chapterPageCount
                         return reader.currentChapterTitle
                     }
                     color: root.tc.text
@@ -1505,7 +1582,7 @@ Item {
                     onAccepted: {
                         var page = Number(text)
                         if (page < 1 || page > reader.totalPages) {
-                            root.toast("请输入 1 到 " + reader.totalPages + " 之间的页码", "info")
+                            root.toast(qsTranslate("MoRead", "请输入 1 到 ") + reader.totalPages + qsTranslate("MoRead", " 之间的页码"), "info")
                             selectAll()
                             return
                         }
@@ -1514,10 +1591,10 @@ Item {
                     }
                     Keys.onEscapePressed: root.forceActiveFocus()
                     ToolTip.visible: hovered
-                    ToolTip.text: "输入页码，按回车跳转 (Ctrl+G)"
+                    ToolTip.text: qsTranslate("MoRead", "输入页码，按回车跳转 (Ctrl+G)")
                 }
                 Text {
-                    text: (reader.paginating ? "/ 约 " : "/ ") + reader.totalPages
+                    text: (reader.paginating ? qsTranslate("MoRead", "/ 约 ") : "/ ") + reader.totalPages
                     font.family: Theme.uiFont
                     font.pixelSize: 13
                     color: root.tc.muted
@@ -1575,7 +1652,7 @@ Item {
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "正在翻开书页…"
+                text: qsTranslate("MoRead", "正在翻开书页…")
                 color: root.tc.muted
                 font.family: Theme.uiFont
                 font.pixelSize: 14
@@ -1610,7 +1687,7 @@ Item {
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "无法打开这本书"
+                text: qsTranslate("MoRead", "无法打开这本书")
                 color: root.tc.text
                 font.family: Theme.displayFont
                 font.pixelSize: 24
@@ -1619,7 +1696,7 @@ Item {
             Text {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: reader.errorMessage.length > 0 ? reader.errorMessage : "文件可能已损坏或格式不受支持。"
+                text: reader.errorMessage.length > 0 ? reader.errorMessage : qsTranslate("MoRead", "文件可能已损坏或格式不受支持。")
                 textFormat: Text.PlainText
                 color: root.tc.muted
                 font.family: Theme.uiFont
@@ -1633,14 +1710,14 @@ Item {
                 spacing: 10
                 PillButton {
                     icon: "arrow_left"
-                    text: "返回书架"
+                    text: qsTranslate("MoRead", "返回书架")
                     outline: true
                     primary: false
                     onClicked: root.backRequested()
                 }
                 PillButton {
                     objectName: "retryOpen"
-                    text: "重新打开"
+                    text: qsTranslate("MoRead", "重新打开")
                     onClicked: root.begin(root.bookId)
                 }
             }
@@ -1676,12 +1753,12 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 text: {
                     if (reader.selectedIsPageArea)
-                        return "已选择页面区域"
+                        return qsTranslate("MoRead", "已选择页面区域")
                     if (reader.selectedIsImage)
-                        return "已选中图片"
+                        return qsTranslate("MoRead", "已选中图片")
                     var t = root.squash(reader.selectedText)
                     if (t.length === 0)
-                        return "拖动选择文字"
+                        return qsTranslate("MoRead", "拖动选择文字")
                     return "“" + (t.length > 25 ? t.slice(0, 25) + "…" : t) + "”"
                 }
                 color: root.tc.text
@@ -1693,10 +1770,10 @@ Item {
             Rectangle { width: 1; height: 24; color: root.tc.paperEdge; anchors.verticalCenter: parent.verticalCenter }
             Repeater {
                 model: [
-                    {"key": "yellow", "name": "琥珀"},
-                    {"key": "green", "name": "青绿"},
-                    {"key": "blue", "name": "天蓝"},
-                    {"key": "pink", "name": "樱粉"}
+                    {"key": "yellow", "name": qsTranslate("MoRead", "琥珀")},
+                    {"key": "green", "name": qsTranslate("MoRead", "青绿")},
+                    {"key": "blue", "name": qsTranslate("MoRead", "天蓝")},
+                    {"key": "pink", "name": qsTranslate("MoRead", "樱粉")}
                 ]
                 delegate: Rectangle {
                     width: 24
@@ -1723,16 +1800,17 @@ Item {
             Rectangle { width: 1; height: 24; color: root.tc.paperEdge; anchors.verticalCenter: parent.verticalCenter }
             IconButton {
                 icon: "copy"
+                visible: !reader.isPdf || !!reader.pdfInfo.canCopy
                 buttonSize: 34
                 iconSize: 17
                 iconColor: root.tc.text
                 hoverBg: root.softHover
-                tooltip: "复制选中的文字或图片"
+                tooltip: qsTranslate("MoRead", "复制选中的文字或图片")
                 onClicked: {
                     if (reader.copySelection())
-                        root.toast("已复制到剪贴板", "copy")
+                        root.toast(qsTranslate("MoRead", "已复制到剪贴板"), "copy")
                     else
-                        root.toast("当前选区暂不支持复制", "info")
+                        root.toast(qsTranslate("MoRead", "当前选区暂不支持复制"), "info")
                 }
             }
             IconButton {
@@ -1742,12 +1820,12 @@ Item {
                 iconColor: root.tc.text
                 hoverBg: root.softHover
                 objectName: "highlightSelection"
-                tooltip: "高亮"
+                tooltip: qsTranslate("MoRead", "高亮")
                 onClicked: root.applySelection("highlight")
             }
             Rectangle {
                 visible: !reader.selectedIsPageArea
-                width: 46
+                width: Theme.english ? 74 : 46
                 height: 34
                 radius: 10
                 anchors.verticalCenter: parent.verticalCenter
@@ -1755,12 +1833,12 @@ Item {
                 activeFocusOnTab: true
                 border.color: activeFocus ? root.tc.accent : "transparent"
                 Accessible.role: Accessible.Button
-                Accessible.name: "下划线"
+                Accessible.name: qsTranslate("MoRead", "下划线")
                 Accessible.onPressAction: root.applySelection("underline")
                 Keys.onReturnPressed: root.applySelection("underline")
                 Text {
                     anchors.centerIn: parent
-                    text: "下划线"
+                    text: qsTranslate("MoRead", "下划线")
                     color: root.tc.text
                     font.family: Theme.uiFont
                     font.pixelSize: 12
@@ -1784,12 +1862,12 @@ Item {
                 activeFocusOnTab: true
                 border.color: activeFocus ? root.tc.accent : "transparent"
                 Accessible.role: Accessible.Button
-                Accessible.name: "添加笔记"
+                Accessible.name: qsTranslate("MoRead", "添加笔记")
                 Accessible.onPressAction: notePopup.openForNew(root.selColor)
                 Keys.onReturnPressed: notePopup.openForNew(root.selColor)
                 Text {
                     anchors.centerIn: parent
-                    text: "笔记"
+                    text: qsTranslate("MoRead", "笔记")
                     color: root.tc.text
                     font.family: Theme.uiFont
                     font.pixelSize: 12
@@ -1813,12 +1891,12 @@ Item {
                 activeFocusOnTab: true
                 border.color: activeFocus ? root.tc.accent : "transparent"
                 Accessible.role: Accessible.Button
-                Accessible.name: "划词查词"
+                Accessible.name: qsTranslate("MoRead", "划词查词")
                 Accessible.onPressAction: root.openLookup()
                 Keys.onReturnPressed: root.openLookup()
                 Text {
                     anchors.centerIn: parent
-                    text: "译"
+                    text: qsTranslate("MoRead", "译")
                     color: root.tc.accent
                     font.family: Theme.uiFont
                     font.pixelSize: 13
@@ -1832,8 +1910,19 @@ Item {
                     onClicked: root.openLookup()
                 }
                 ToolTip.visible: lookupSelMouse.containsMouse
-                ToolTip.text: "划词翻译 / 查词（显示在右侧边注栏）"
+                ToolTip.text: qsTranslate("MoRead", "划词翻译 / 查词（显示在右侧边注栏）")
                 ToolTip.delay: 500
+            }
+            IconButton {
+                visible: reader.isPdf && reader.selectedIsPageArea
+                objectName: "redactSelection"
+                icon: "redact"
+                buttonSize: 34
+                iconSize: 18
+                iconColor: Theme.danger
+                hoverBg: root.softHover
+                tooltip: qsTranslate("MoRead", "永久涂黑 · 添加到副本")
+                onClicked: pdfTools.redactSelection()
             }
             IconButton {
                 visible: reader.ocrSupported && (reader.selectedIsPageArea || reader.selectedIsImage)
@@ -1843,8 +1932,26 @@ Item {
                 iconSize: 19
                 iconColor: root.tc.accent
                 hoverBg: root.softHover
-                tooltip: "识别选中图像里的文字"
-                onClicked: if (reader.recognizeSelection()) root.toast("正在本机识别图像…", "scan_text")
+                tooltip: qsTranslate("MoRead", "识别选中图像里的文字")
+                onClicked: if (reader.recognizeSelection()) root.toast(qsTranslate("MoRead", "正在本机识别图像…"), "scan_text")
+            }
+            Repeater {
+                model: reader.ocrSupported && (reader.selectedIsPageArea || reader.selectedIsImage)
+                       ? [["formula", "sigma", qsTranslate("MoRead", "识别公式为 LaTeX")], ["table", "layout_grid", qsTranslate("MoRead", "识别表格并按行列复制")],
+                          ["handwriting", "handwriting", qsTranslate("MoRead", "识别手写与复杂文字")],
+                          ["unwarp", "correct_page", qsTranslate("MoRead", "矫正拍摄变形并识别")]] : []
+                delegate: IconButton {
+                    required property var modelData
+                    visible: library.ocr.supports(modelData[0])
+                    objectName: "ocr_" + modelData[0]
+                    icon: modelData[1]
+                    tooltip: modelData[2]
+                    buttonSize: 34
+                    iconSize: 18
+                    iconColor: root.tc.accent
+                    hoverBg: root.softHover
+                    onClicked: if (reader.recognizeSelection(modelData[0])) root.toast(qsTranslate("MoRead", "正在本机分析所选区域…"), "scan_text")
+                }
             }
             IconButton {
                 visible: !reader.selectedIsImage
@@ -1853,7 +1960,7 @@ Item {
                 iconSize: 16
                 iconColor: root.tc.text
                 hoverBg: root.softHover
-                tooltip: "阅读扩展 · 带出处复制、导出摘录 (Ctrl+Shift+P)"
+                tooltip: qsTranslate("MoRead", "阅读扩展 · 带出处复制、导出摘录 (Ctrl+Shift+P)")
                 onClicked: extensionCenter.open()
             }
             IconButton {
@@ -1862,7 +1969,7 @@ Item {
                 iconSize: 15
                 iconColor: root.tc.muted
                 hoverBg: root.softHover
-                tooltip: "取消选择 (Esc)"
+                tooltip: qsTranslate("MoRead", "取消选择 (Esc)")
                 onClicked: reader.clearSelection()
             }
         }
@@ -1896,7 +2003,7 @@ Item {
                 spacing: 6
                 Icon { name: "feather"; size: 17; color: root.tc.accent; anchors.verticalCenter: parent.verticalCenter }
                 Text {
-                    text: "画笔"
+                    text: qsTranslate("MoRead", "画笔")
                     color: root.tc.text
                     font.family: Theme.uiFont
                     font.pixelSize: 12
@@ -1907,10 +2014,10 @@ Item {
             Rectangle { width: 1; height: 24; color: root.tc.paperEdge; anchors.verticalCenter: parent.verticalCenter }
             Repeater {
                 model: [
-                    {"key": "yellow", "name": "琥珀"},
-                    {"key": "green", "name": "青绿"},
-                    {"key": "blue", "name": "天蓝"},
-                    {"key": "pink", "name": "樱粉"}
+                    {"key": "yellow", "name": qsTranslate("MoRead", "琥珀")},
+                    {"key": "green", "name": qsTranslate("MoRead", "青绿")},
+                    {"key": "blue", "name": qsTranslate("MoRead", "天蓝")},
+                    {"key": "pink", "name": qsTranslate("MoRead", "樱粉")}
                 ]
                 delegate: Rectangle {
                     width: 24
@@ -1969,7 +2076,7 @@ Item {
                 border.color: reader.penEraser ? root.tc.accent : root.tc.paperEdge
                 Text {
                     anchors.centerIn: parent
-                    text: "橡皮擦"
+                    text: qsTranslate("MoRead", "橡皮擦")
                     color: reader.penEraser ? "#FBF6EA" : root.tc.text
                     font.family: Theme.uiFont
                     font.pixelSize: 12
@@ -1990,7 +2097,7 @@ Item {
                 iconSize: 16
                 iconColor: root.tc.text
                 hoverBg: root.softHover
-                tooltip: "撤销上一笔"
+                tooltip: qsTranslate("MoRead", "撤销上一笔")
                 enabled: reader.canUndoInk
                 onClicked: reader.undoInk()
             }
@@ -2001,7 +2108,7 @@ Item {
                 iconColor: root.tc.text
                 hoverBg: root.softHover
                 danger: true
-                tooltip: "清除本页手绘"
+                tooltip: qsTranslate("MoRead", "清除本页手绘")
                 enabled: reader.inkCountOnPage > 0
                 onClicked: clearInkPopup.confirm("")
             }
@@ -2011,7 +2118,7 @@ Item {
                 iconSize: 15
                 iconColor: root.tc.muted
                 hoverBg: root.softHover
-                tooltip: "退出画笔 (Esc)"
+                tooltip: qsTranslate("MoRead", "退出画笔 (Esc)")
                 onClicked: reader.setPenMode(false)
             }
         }
@@ -2047,8 +2154,8 @@ Item {
             anchors.margins: 20
             spacing: 12
             Text {
-                text: clearInkPopup.marginOnly ? "清空边注手绘？"
-                      : clearInkPopup.annotationId ? "删除这条标注？" : "清除可见页面的手绘？"
+                text: clearInkPopup.marginOnly ? qsTranslate("MoRead", "清空边注手绘？")
+                      : clearInkPopup.annotationId ? qsTranslate("MoRead", "删除这条标注？") : qsTranslate("MoRead", "清除可见页面的手绘？")
                 color: root.tc.text
                 font.family: Theme.displayFont
                 font.pixelSize: 19
@@ -2056,9 +2163,9 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                text: clearInkPopup.marginOnly ? "将清空本书边注栏中的手绘，边注文字和正文标注都会保留。"
-                      : clearInkPopup.annotationId ? "这条标注和附带的笔记将一起删除，删除后无法恢复。"
-                      : "将移除可见页面上的 " + reader.inkCountOnPage + " 处手绘笔迹及附带的笔记，其他标注不受影响。"
+                text: clearInkPopup.marginOnly ? qsTranslate("MoRead", "将清空本书边注栏中的手绘，边注文字和正文标注都会保留。")
+                      : clearInkPopup.annotationId ? qsTranslate("MoRead", "这条标注和附带的笔记将一起删除，删除后无法恢复。")
+                      : qsTranslate("MoRead", "将移除可见页面上的 ") + reader.inkCountOnPage + qsTranslate("MoRead", " 处手绘笔迹及附带的笔记，其他标注不受影响。")
                 color: root.tc.muted
                 font.family: Theme.uiFont
                 font.pixelSize: 12
@@ -2069,10 +2176,10 @@ Item {
                 Layout.fillWidth: true
                 spacing: 10
                 Item { Layout.fillWidth: true }
-                PillButton { text: "取消"; compact: true; primary: false; outline: true; onClicked: clearInkPopup.close() }
+                PillButton { text: qsTranslate("MoRead", "取消"); compact: true; primary: false; outline: true; onClicked: clearInkPopup.close() }
                 PillButton {
                     objectName: "confirmAnnotationDelete"
-                    text: clearInkPopup.annotationId ? "删除" : "清除"
+                    text: clearInkPopup.annotationId ? qsTranslate("MoRead", "删除") : qsTranslate("MoRead", "清除")
                     compact: true
                     accentColor: root.tc.accent
                     onClicked: {
@@ -2092,7 +2199,7 @@ Item {
                         var n = reader.clearInkOnCurrentPage()
                         clearInkPopup.close()
                         if (n > 0)
-                            root.toast("已清除本页手绘", "trash")
+                            root.toast(qsTranslate("MoRead", "已清除本页手绘"), "trash")
                     }
                 }
             }
@@ -2109,6 +2216,7 @@ Item {
         onToast: (message, iconName) => root.toast(message, iconName)
         onNoteEditRequested: (id, note, colorKey, excerpt, location) => notePopup.openForEdit(id, note, colorKey, excerpt, location)
         onPdfToolsRequested: { root.closePanel(); pdfTools.open() }
+        onPublicationRequested: { root.closePanel(); root.openCss() }
         onCheckUpdatesRequested: root.checkUpdatesRequested()
         onSettingsRequested: root.settingsRequested(0)
         onAnnotationDeleteRequested: (id) => clearInkPopup.confirm(id)
@@ -2134,7 +2242,7 @@ Item {
             spacing: 14
             Text {
                 Layout.fillWidth: true
-                text: marginConflict.other ? "另一个窗口也修改了边注" : "边注暂时无法保存"
+                text: marginConflict.other ? qsTranslate("MoRead", "另一个窗口也修改了边注") : qsTranslate("MoRead", "边注暂时无法保存")
                 color: root.tc.text
                 font { family: Theme.uiFont; pixelSize: 18; weight: Font.DemiBold }
             }
@@ -2142,15 +2250,15 @@ Item {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: marginConflict.other
-                    ? "书库中的内容尚未被覆盖。合并会保留双方的文字和手绘。也可以单独导出当前草稿，再加载书库中的版本。"
-                    : "书籍可能已被移除，或书库暂时不可写。可以继续编辑后重试，也可以将当前文字和手绘另存为 JSON 草稿。"
+                    ? qsTranslate("MoRead", "书库中的内容尚未被覆盖。合并会保留双方的文字和手绘。也可以单独导出当前草稿，再加载书库中的版本。")
+                    : qsTranslate("MoRead", "书籍可能已被移除，或书库暂时不可写。可以继续编辑后重试，也可以将当前文字和手绘另存为 JSON 草稿。")
                 color: root.tc.muted
                 font { family: Theme.uiFont; pixelSize: 13 }
             }
             Text {
                 Layout.fillWidth: true
                 visible: marginConflict.other !== null
-                text: marginConflict.other ? "另一窗口 · " + (marginConflict.other.text || "无文字") : ""
+                text: marginConflict.other ? qsTranslate("MoRead", "另一窗口 · ") + (marginConflict.other.text || qsTranslate("MoRead", "无文字")) : ""
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 maximumLineCount: 5
@@ -2162,13 +2270,13 @@ Item {
                 Layout.alignment: Qt.AlignRight
                 spacing: 8
                 PillButton {
-                    text: "继续编辑"
+                    text: qsTranslate("MoRead", "继续编辑")
                     primary: false
                     compact: true
                     onClicked: { marginConflict.close(); root.lookupTab = false; root.marginOpen = true; marginText.forceActiveFocus() }
                 }
                 PillButton {
-                    text: "另存草稿"
+                    text: qsTranslate("MoRead", "另存草稿")
                     objectName: "exportDraft"
                     compact: true
                     primary: !marginConflict.other
@@ -2178,14 +2286,14 @@ Item {
                             marginConflict.close()
                             root.loadMargin()
                         } else {
-                            root.toast("无法写入草稿，请先复制边注文字并检查磁盘空间", "info")
+                            root.toast(qsTranslate("MoRead", "无法写入草稿，请先复制边注文字并检查磁盘空间"), "info")
                         }
                     }
                 }
                 PillButton {
                     visible: marginConflict.other !== null
                     objectName: "mergeMargin"
-                    text: "合并并保存"
+                    text: qsTranslate("MoRead", "合并并保存")
                     compact: true
                     onClicked: { marginConflict.close(); root.mergeMargin(marginConflict.other) }
                 }
@@ -2231,7 +2339,7 @@ Item {
             editingId = ""
             original = ({})
             root.selColor = colorKey || "yellow"
-            previewText = reader.selectedIsPageArea ? "页面区域" : (reader.selectedIsImage ? "图片" : reader.selectedText)
+            previewText = reader.selectedIsPageArea ? qsTranslate("MoRead", "页面区域") : (reader.selectedIsImage ? qsTranslate("MoRead", "图片") : reader.selectedText)
             editLocation = ""
             noteArea.text = ""
             open()
@@ -2287,7 +2395,7 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     Text {
-                        text: notePopup.confirmDiscard ? "笔记还没有保存" : (notePopup.editingId.length > 0 ? "编辑笔记" : "添加笔记")
+                        text: notePopup.confirmDiscard ? qsTranslate("MoRead", "笔记还没有保存") : (notePopup.editingId.length > 0 ? qsTranslate("MoRead", "编辑笔记") : qsTranslate("MoRead", "添加笔记"))
                         color: root.tc.text
                         font.family: Theme.displayFont
                         font.pixelSize: 20
@@ -2300,7 +2408,7 @@ Item {
                         iconSize: 15
                         iconColor: root.tc.muted
                         hoverBg: root.softHover
-                        tooltip: "关闭"
+                        tooltip: qsTranslate("MoRead", "关闭")
                         onClicked: notePopup.requestClose(false)
                     }
                 }
@@ -2350,7 +2458,7 @@ Item {
                                 }
                             }
                             color: root.tc.text
-                            placeholderText: "写下此刻的想法…"
+                            placeholderText: qsTranslate("MoRead", "写下此刻的想法…")
                             placeholderTextColor: root.tc.muted
                             font.family: Theme.uiFont
                             font.pixelSize: 13
@@ -2364,8 +2472,8 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: notePopup.errorText || (notePopup.conflict ? "另一窗口已修改或删除原标注，可以把当前内容另存为一条笔记。"
-                          : notePopup.confirmDiscard ? "放弃修改后，将无法找回这次输入的内容。" : "按 Ctrl + Enter 保存到本书的标注列表")
+                    text: notePopup.errorText || (notePopup.conflict ? qsTranslate("MoRead", "另一窗口已修改或删除原标注，可以把当前内容另存为一条笔记。")
+                          : notePopup.confirmDiscard ? qsTranslate("MoRead", "放弃修改后，将无法找回这次输入的内容。") : qsTranslate("MoRead", "按 Ctrl + Enter 保存到本书的标注列表"))
                     color: notePopup.errorText || notePopup.conflict || notePopup.confirmDiscard ? (root.tc.dark ? "#FFAA91" : "#AD3929") : root.tc.muted
                     font.family: Theme.uiFont
                     font.pixelSize: 12
@@ -2375,7 +2483,7 @@ Item {
                     spacing: 10
                     PillButton {
                         objectName: "discardAnnotationEdit"
-                        text: "放弃修改"
+                        text: qsTranslate("MoRead", "放弃修改")
                         visible: notePopup.confirmDiscard
                         compact: true
                         primary: false
@@ -2385,7 +2493,7 @@ Item {
                     Item { Layout.fillWidth: true }
                     PillButton {
                         objectName: "cancelAnnotationEdit"
-                        text: notePopup.confirmDiscard ? "继续编辑" : "取消"
+                        text: notePopup.confirmDiscard ? qsTranslate("MoRead", "继续编辑") : qsTranslate("MoRead", "取消")
                         compact: true
                         primary: false
                         outline: true
@@ -2393,7 +2501,7 @@ Item {
                     }
                     PillButton {
                         objectName: "saveAnnotation"
-                        text: notePopup.conflict ? "另存笔记" : (notePopup.editingId.length > 0 ? "保存修改" : "保存笔记")
+                        text: notePopup.conflict ? qsTranslate("MoRead", "另存笔记") : (notePopup.editingId.length > 0 ? qsTranslate("MoRead", "保存修改") : qsTranslate("MoRead", "保存笔记"))
                         compact: true
                         accentColor: root.tc.accent
                         onClicked: root.saveNote()
@@ -2442,7 +2550,7 @@ Item {
                     iconSize: 13
                     iconColor: root.tc.muted
                     hoverBg: root.softHover
-                    tooltip: "关闭"
+                    tooltip: qsTranslate("MoRead", "关闭")
                     onClicked: root.thumbOpen = false
                 }
             }
@@ -2455,21 +2563,38 @@ Item {
                 spacing: 10
                 ScrollBar.vertical: ScrollBar { width: 5 }
                 model: thumbPanel.visible ? reader.totalPages : 0
-                currentIndex: reader.currentPage
+                activeFocusOnTab: true
+                Accessible.name: qsTranslate("MoRead", "页面缩略图")
                 function revealPage() {
-                    if (root.thumbOpen && currentIndex >= 0 && currentIndex < count)
-                        positionViewAtIndex(currentIndex, ListView.Center)
+                    // Resetting a ListView model resets its currentIndex to 0,
+                    // even if the reader is already on the last page.
+                    const page = reader.currentPage
+                    if (!root.thumbOpen || page < 0 || page >= count) return
+                    currentIndex = page
+                    positionViewAtIndex(page, ListView.Center)
                 }
-                onCurrentIndexChanged: revealPage()
+                onCountChanged: if (count) Qt.callLater(thumbList.revealPage)
+                Connections {
+                    target: reader
+                    enabled: thumbPanel.visible
+                    function onCurrentPageChanged() { Qt.callLater(thumbList.revealPage) }
+                }
+                Keys.onReturnPressed: if (currentIndex >= 0) reader.jumpToPage(currentIndex)
+                Keys.onEnterPressed: if (currentIndex >= 0) reader.jumpToPage(currentIndex)
                 delegate: Rectangle {
                     readonly property bool isCurrent: index >= reader.currentPage && index < reader.currentPage + reader.spreadStep
+                    readonly property bool keyboardFocus: thumbList.activeFocus && ListView.isCurrentItem
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: qsTranslate("MoRead", "第 %1 页").arg(index + 1)
+                    Accessible.selected: isCurrent
+                    Accessible.onPressAction: reader.jumpToPage(index)
                     objectName: "thumbnail_" + index
                     width: thumbList.width - 6
                     height: thumbImage.height + 34
                     radius: 8
                     color: isCurrent ? root.accentTint : thumbHit.containsMouse ? root.softHover : "transparent"
-                    border.width: isCurrent ? 1.5 : 0
-                    border.color: isCurrent ? root.tc.accent : root.tc.paperEdge
+                    border.width: keyboardFocus ? 2 : isCurrent ? 1.5 : 0
+                    border.color: keyboardFocus ? root.tc.text : root.tc.accent
                     Image {
                         id: thumbImage
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -2478,7 +2603,7 @@ Item {
                         height: Math.round(width * (sourceSize.width > 0 ? Math.min(2.2, Math.max(0.45, sourceSize.height / sourceSize.width)) : 1.38))
                         fillMode: Image.PreserveAspectFit
                         asynchronous: true
-                        cache: true
+                        cache: !reader.recipientPdf
                         source: {
                             if (!thumbPanel.visible) return ""
                             // Invalidate the thumbnail binding on view changes.
@@ -2508,14 +2633,34 @@ Item {
         }
     }
 
+    Dialogs.FileDialog {
+        id: readerIdentity
+        title: qsTranslate("MoRead", "请选择收件人的 PFX 或 P12 证书")
+        nameFilters: ["PKCS #12 (*.pfx *.p12)"]
+        onAccepted: {
+            if (passwordPopup.visible && reader.recipientPdf && reader.pdfPasswordRequired) {
+                passwordPopup.identity = String(selectedFile)
+                pwdField.clear()
+                pwdField.forceActiveFocus()
+            }
+            selectedFile = ""
+        }
+    }
     // Only the open reader receives a password. Never persist it.
     Popup {
         id: passwordPopup
-        width: 380
-        height: 224
-        onOpened: pwdField.forceActiveFocus()
+        objectName: "readerUnlock"
+        property string identity: ""
+        width: Math.min(root.width - 16, reader.recipientPdf ? 448 : 380)
+        height: Math.max(reader.recipientPdf ? 284 : 224, passwordContents.implicitHeight + 40)
+        onOpened: {
+            if (reader.recipientPdf) chooseIdentity.forceActiveFocus()
+            else pwdField.forceActiveFocus()
+        }
         onClosed: {
             pwdField.clear()
+            identity = ""
+            if (reader.recipientBusy) reader.cancelRecipient()
             if (reader.pdfPasswordRequired)
                 root.backRequested()
         }
@@ -2531,11 +2676,13 @@ Item {
             border.color: root.tc.paperEdge
         }
         contentItem: ColumnLayout {
+            id: passwordContents
             anchors.fill: parent
             anchors.margins: 20
             spacing: 12
             Text {
-                text: reader.isPdf ? "此 PDF 受密码保护" : "此漫画受密码保护"
+                text: reader.recipientPdf ? qsTranslate("MoRead", "用收件人证书阅读")
+                    : reader.isPdf ? qsTranslate("MoRead", "此 PDF 受密码保护") : qsTranslate("MoRead", "此漫画受密码保护")
                 color: root.tc.text
                 font.family: Theme.displayFont
                 font.pixelSize: 18
@@ -2543,12 +2690,43 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                text: reader.errorMessage.length > 0 ? reader.errorMessage
-                                                                 : "请输入打开密码，仅用于本地解锁，不会被保存或上传"
+                textFormat: Text.PlainText
+                text: reader.recipientBusy ? qsTranslate("MoRead", "正在隔离进程中打开文档…")
+                    : reader.errorMessage.length > 0 ? reader.errorMessage
+                    : reader.recipientPdf ? qsTranslate("MoRead", "请选择含匹配私钥的证书。仅显示页面，不保存口令或解密副本。")
+                    : qsTranslate("MoRead", "请输入打开密码，仅用于本地解锁，不会被保存或上传")
                 color: root.tc.muted
                 font.family: Theme.uiFont
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
+            }
+            RowLayout {
+                visible: reader.recipientPdf
+                Layout.fillWidth: true
+                spacing: 10
+                PillButton {
+                    id: chooseIdentity
+                    objectName: "readerChooseIdentity"
+                    text: qsTranslate("MoRead", "选择 PFX / P12")
+                    enabled: !reader.recipientBusy
+                    compact: true
+                    primary: false
+                    outline: true
+                    onClicked: readerIdentity.open()
+                }
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: {
+                        if (!passwordPopup.identity) return qsTranslate("MoRead", "尚未选择证书")
+                        const name = passwordPopup.identity.split("/").pop()
+                        try { return decodeURIComponent(name) } catch (e) { return name }
+                    }
+                    font.family: Theme.uiFont
+                    font.pixelSize: 12
+                    color: root.tc.muted
+                    elide: Text.ElideMiddle
+                }
             }
             Rectangle {
                 Layout.fillWidth: true
@@ -2560,12 +2738,14 @@ Item {
                 TextField {
                     id: pwdField
                     objectName: "pdfPassword"
+                    enabled: !reader.recipientBusy
+                    maximumLength: 1024
                     anchors.fill: parent
                     anchors.leftMargin: 10
                     anchors.rightMargin: 10
                     verticalAlignment: TextInput.AlignVCenter
                     echoMode: TextInput.Password
-                    placeholderText: "输入密码"
+                    placeholderText: reader.recipientPdf ? qsTranslate("MoRead", "证书口令（无口令可留空）") : qsTranslate("MoRead", "输入密码")
                     color: root.tc.text
                     background: null
                     font.family: Theme.uiFont
@@ -2577,17 +2757,24 @@ Item {
                 Layout.fillWidth: true
                 spacing: 10
                 Item { Layout.fillWidth: true }
-                PillButton { text: "取消"; compact: true; primary: false; outline: true; onClicked: passwordPopup.close() }
+                PillButton { text: qsTranslate("MoRead", "取消"); compact: true; primary: false; outline: true; onClicked: passwordPopup.close() }
                 PillButton {
                     id: unlockButton
-                    text: "解锁"
+                    text: reader.recipientPdf ? qsTranslate("MoRead", "只读打开") : qsTranslate("MoRead", "解锁")
+                    enabled: !reader.recipientBusy && (!reader.recipientPdf || passwordPopup.identity.length > 0)
                     compact: true
                     accentColor: root.tc.accent
                     function unlockNow() {
+                        if (reader.recipientPdf) {
+                            if (!passwordPopup.identity) { readerIdentity.open(); return }
+                            if (!reader.recipientBusy) reader.unlockRecipient(passwordPopup.identity, pwdField.text)
+                            pwdField.clear()
+                            return
+                        }
                         if (reader.unlockPdf(pwdField.text)) {
                             passwordPopup.close()
                             pwdField.text = ""
-                            root.toast(reader.isPdf ? "PDF 已解锁" : "漫画已打开", "check")
+                            root.toast(reader.isPdf ? qsTranslate("MoRead", "PDF 已解锁") : qsTranslate("MoRead", "漫画已打开"), "check")
                         } else {
                             pwdField.selectAll()
                             pwdField.forceActiveFocus()
@@ -2623,7 +2810,7 @@ Item {
                 Layout.fillWidth: true
                 Icon { name: "text_quote"; size: 15; color: root.tc.accent }
                 Text {
-                    text: "脚注"
+                    text: qsTranslate("MoRead", "脚注")
                     color: root.tc.text
                     font.family: Theme.uiFont
                     font.pixelSize: 12
@@ -2636,7 +2823,7 @@ Item {
                     iconSize: 13
                     iconColor: root.tc.muted
                     hoverBg: root.softHover
-                    tooltip: "关闭"
+                    tooltip: qsTranslate("MoRead", "关闭")
                     onClicked: footnotePopup.close()
                 }
             }
@@ -2690,7 +2877,7 @@ Item {
                         anchors { fill: parent; margins: 3 }
                         spacing: 2
                         Repeater {
-                            model: ["查词翻译", "本书边注"]
+                            model: [qsTranslate("MoRead", "查词翻译"), qsTranslate("MoRead", "本书边注")]
                             delegate: AbstractButton {
                                 id: tab
                                 required property int index
@@ -2731,7 +2918,7 @@ Item {
                 IconButton {
                     icon: "x"; buttonSize: 28; iconSize: 16; iconColor: root.tc.muted
                     hoverBg: root.softHover
-                    tooltip: "关闭边注栏 (Esc)"
+                    tooltip: qsTranslate("MoRead", "关闭边注栏 (Esc)")
                     onClicked: root.marginOpen = false
                 }
             }
@@ -2750,13 +2937,13 @@ Item {
                 spacing: 6
                 Text {
                     Layout.fillWidth: true
-                    text: "随书笔记"
+                    text: qsTranslate("MoRead", "随书笔记")
                     font { family: Theme.uiFont; pixelSize: 13; weight: Font.DemiBold }
                     color: root.tc.text
                 }
                 Icon { name: "circle_check"; size: 13; color: root.tc.accent; visible: !root.marginDirty }
                 Text {
-                    text: root.marginDirty ? "待保存" : "已自动保存"
+                    text: root.marginDirty ? qsTranslate("MoRead", "待保存") : qsTranslate("MoRead", "已自动保存")
                     font { family: Theme.uiFont; pixelSize: 11 }
                     color: root.tc.muted
                 }
@@ -2777,7 +2964,7 @@ Item {
                         objectName: "marginText"
                         textFormat: TextEdit.PlainText
                         color: root.tc.text
-                        placeholderText: "写下想法，或从查词页记入释义…"
+                        placeholderText: qsTranslate("MoRead", "写下想法，或从查词页记入释义…")
                         placeholderTextColor: root.tc.muted
                         font.family: Theme.uiFont
                         font.pixelSize: library.preferences.marginFont
@@ -2810,7 +2997,7 @@ Item {
                     border.color: root.marginTool === "pen" ? root.tc.accent : root.tc.paperEdge
                     Text {
                         anchors.centerIn: parent
-                        text: "手绘"
+                        text: qsTranslate("MoRead", "手绘")
                         color: root.marginTool === "pen" ? "#FBF6EA" : root.tc.text
                         font.family: Theme.uiFont
                         font.pixelSize: 11
@@ -2833,7 +3020,7 @@ Item {
                     border.color: root.marginTool === "eraser" ? root.tc.accent : root.tc.paperEdge
                     Text {
                         anchors.centerIn: parent
-                        text: "橡皮"
+                        text: qsTranslate("MoRead", "橡皮")
                         color: root.marginTool === "eraser" ? "#FBF6EA" : root.tc.text
                         font.family: Theme.uiFont
                         font.pixelSize: 11
@@ -2848,7 +3035,7 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 Text {
-                    text: "手绘区"
+                    text: qsTranslate("MoRead", "手绘区")
                     visible: marginPanel.width > 310
                     color: root.tc.muted
                     font.family: Theme.uiFont
@@ -2861,7 +3048,7 @@ Item {
                     iconSize: 14
                     iconColor: root.tc.muted
                     hoverBg: root.softHover
-                    tooltip: "撤销上次边注手绘操作"
+                    tooltip: qsTranslate("MoRead", "撤销上次边注手绘操作")
                     enabled: root.sketchUndo.length > 0
                     onClicked: root.undoSketch()
                 }
@@ -2872,7 +3059,7 @@ Item {
                     iconSize: 13
                     iconColor: root.tc.muted
                     hoverBg: root.softHover
-                    tooltip: "清空手绘"
+                    tooltip: qsTranslate("MoRead", "清空手绘")
                     enabled: root.marginStrokes.length > 0
                     onClicked: clearInkPopup.confirm("", true)
                 }
@@ -3064,22 +3251,22 @@ Item {
     }
 
     // Leave text editing and modal dialogs in control of their own keys.
-    Shortcut { sequence: "F6"; enabled: root.canUseShortcuts; onActivated: accessibleReader.open() }
+    Shortcut { sequence: "F6"; enabled: root.canUseShortcuts && !reader.recipientPdf; onActivated: accessibleReader.open() }
     Shortcut { sequence: "Ctrl+Shift+P"; enabled: root.canUseShortcuts; onActivated: extensionCenter.open() }
     Shortcut {
         sequence: "Ctrl+A"
         enabled: root.canUseShortcuts && !root.pictureBook
         onActivated: {
             root.chooseTool("select")
-            if (!reader.selectPageRange(0, 0, -1)) root.toast("本页没有可选文字", "info")
+            if (!reader.selectPageRange(0, 0, -1)) root.toast(qsTranslate("MoRead", "本页没有可选文字"), "info")
         }
     }
-    Shortcut { sequence: "Ctrl+S"; enabled: root.canUseShortcuts && reader.isPdf; onActivated: pdfTools.requestWrite() }
-    Shortcut { sequence: "Ctrl+Shift+S"; enabled: root.canUseShortcuts && reader.isPdf; onActivated: pdfTools.saveCopy() }
+    Shortcut { sequence: "Ctrl+S"; enabled: root.canUseShortcuts && reader.isPdf && !reader.recipientPdf; onActivated: pdfTools.requestWrite() }
+    Shortcut { sequence: "Ctrl+Shift+S"; enabled: root.canUseShortcuts && reader.isPdf && !reader.recipientPdf; onActivated: pdfTools.saveCopy() }
     Shortcut { sequence: root.keySeq("nextPage", "Right"); enabled: root.canUseShortcuts; onActivated: reader.nextPage() }
     Shortcut { sequence: root.keySeq("prevPage", "Left"); enabled: root.canUseShortcuts; onActivated: reader.prevPage() }
     Shortcut { sequence: root.keySeq("pen", "P"); enabled: root.canUseShortcuts; onActivated: reader.setPenMode(!reader.penMode) }
-    Shortcut { sequence: root.keySeq("selectTool", "V"); enabled: root.canUseShortcuts && !root.pictureBook; onActivated: root.chooseTool("select") }
+    Shortcut { sequence: root.keySeq("selectTool", "V"); enabled: root.canUseShortcuts && root.canSelectText; onActivated: root.chooseTool("select") }
     Shortcut { sequence: root.keySeq("handTool", "H"); enabled: root.canUseShortcuts; onActivated: root.chooseTool("hand") }
     Shortcut { sequence: root.keySeq("areaTool", "A"); enabled: root.canUseShortcuts && reader.fixedLayout; onActivated: root.chooseTool("area") }
     Shortcut { sequence: root.keySeq("continuous", "C"); enabled: root.canUseShortcuts; onActivated: reader.setContinuous(!reader.continuous) }
@@ -3094,7 +3281,7 @@ Item {
     Shortcut { sequence: "Home"; enabled: root.canUseShortcuts; onActivated: reader.jumpToPage(0) }
     Shortcut { sequence: "End"; enabled: root.canUseShortcuts; onActivated: reader.jumpToPage(reader.totalPages - 1) }
     Shortcut { sequence: root.keySeq("bookmark", "Ctrl+B"); enabled: root.canUseShortcuts; onActivated: reader.toggleBookmark() }
-    Shortcut { sequence: root.keySeq("search", "Ctrl+F"); enabled: root.canUseShortcuts; onActivated: root.openSearchPanel() }
+    Shortcut { sequence: root.keySeq("search", "Ctrl+F"); enabled: root.canUseShortcuts && !reader.recipientPdf; onActivated: root.openSearchPanel() }
     Shortcut { sequence: root.keySeq("nextMatch", "F3"); enabled: root.canUseShortcuts; onActivated: reader.searchCount ? reader.nextSearchResult() : root.openSearchPanel() }
     Shortcut { sequence: root.keySeq("prevMatch", "Shift+F3"); enabled: root.canUseShortcuts; onActivated: reader.searchCount ? reader.prevSearchResult() : root.openSearchPanel() }
     Shortcut { sequence: root.keySeq("zoomIn", "Ctrl+="); enabled: root.canUseShortcuts; onActivated: reader.zoomIn() }
@@ -3111,7 +3298,7 @@ Item {
     Shortcut {
         sequence: "Ctrl+C"
         enabled: root.canUseShortcuts && reader.hasSelection
-        onActivated: if (reader.copySelection()) root.toast("已复制到剪贴板", "copy")
+        onActivated: if (reader.copySelection()) root.toast(qsTranslate("MoRead", "已复制到剪贴板"), "copy")
     }
     Shortcut {
         sequence: "Escape"

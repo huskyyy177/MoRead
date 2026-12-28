@@ -15,6 +15,7 @@ Item {
     signal importRequested(var urls, bool linked, bool openFirst)
     signal checkUpdatesRequested()
     signal settingsRequested()
+    signal inspectionRequested(string path)
     function openDictionary() { root.ftsOpen = false; study.open(2) }
     property bool updateOpen: false
     signal toast(string message, string iconName)
@@ -73,7 +74,7 @@ Item {
         if (!ids || ids.length === 0) return
         pendingRemoveIds = ids.slice()
         pendingRemoveTitle = ids.length === 1 ? "《" + (library.getBook(ids[0]).title || "") + "》"
-                                               : "已选择 " + ids.length + " 本书"
+                                               : qsTranslate("MoRead", "已选择 ") + ids.length + qsTranslate("MoRead", " 本书")
         removeDialog.open()
     }
 
@@ -81,7 +82,7 @@ Item {
         var b = library.getBook(id)
         if (b.missing) {
             missingId = id
-            missingDialog.title = "重新定位《" + b.title + "》的原文件"
+            missingDialog.title = qsTranslate("MoRead", "重新定位《") + b.title + qsTranslate("MoRead", "》的原文件")
             missingDialog.open()
         } else {
             root.openBookRequested(id)
@@ -108,7 +109,7 @@ Item {
     Connections {
         target: library
         function onFavoriteSaved(favorite) {
-            root.toast(favorite ? "已加入收藏" : "已取消收藏", "star")
+            root.toast(favorite ? qsTranslate("MoRead", "已加入收藏") : qsTranslate("MoRead", "已取消收藏"), "star")
         }
         function onIndexChanged() {
             if (root.ftsOpen) ftsTimer.restart()
@@ -134,20 +135,20 @@ Item {
     function createCollection() {
         var name = newCollectionInput.text.trim()
         if (!name.length || /[,，;；]/.test(name)) {
-            root.toast("请填写一个有效的分类名称", "info")
+            root.toast(qsTranslate("MoRead", "请填写一个有效的分类名称"), "info")
             return
         }
         if (library.customCollections.indexOf(name) >= 0) {
-            root.toast("此分类已存在", "info")
+            root.toast(qsTranslate("MoRead", "此分类已存在"), "info")
             return
         }
         if (!library.addCollection(name)) {
-            root.toast("分类名称不可用或保存失败", "info")
+            root.toast(qsTranslate("MoRead", "分类名称不可用或保存失败"), "info")
             return
         }
         newCollectionDialog.close()
         newCollectionInput.text = ""
-        root.toast("已创建分类「" + name + "」", "layers")
+        root.toast(qsTranslate("MoRead", "已创建分类「") + name + "」", "layers")
     }
 
     function openEdit(id) {
@@ -167,7 +168,7 @@ Item {
         if (editId.length === 0)
             return
         if (!editTitle || !editTitle.text.trim().length) {
-            root.toast("请填写书名", "info")
+            root.toast(qsTranslate("MoRead", "请填写书名"), "info")
             return
         }
         var ok = library.updateBookMeta(editId, {
@@ -179,7 +180,7 @@ Item {
             "description": editDesc.text
         })
         if (ok) editDialog.close()
-        root.toast(ok ? "书籍信息已更新" : "保存失败", ok ? "check" : "info")
+        root.toast(ok ? qsTranslate("MoRead", "书籍信息已更新") : qsTranslate("MoRead", "保存失败"), ok ? "check" : "info")
     }
 
     function openOrganize(id) {
@@ -207,11 +208,11 @@ Item {
         var cols = splitNames(orgCollections.text)
         var tags = splitNames(orgTags.text)
         if (!library.organizeBook(organizeId, cols, tags)) {
-            root.toast("未能保存，请检查分类名称或书库权限", "info")
+            root.toast(qsTranslate("MoRead", "未能保存，请检查分类名称或书库权限"), "info")
             return
         }
         organizeDialog.close()
-        root.toast("分类与标签已更新", "check")
+        root.toast(qsTranslate("MoRead", "分类与标签已更新"), "check")
     }
 
     readonly property var hero: library.heroBook && library.heroBook.id !== undefined ? library.heroBook : ({})
@@ -241,55 +242,57 @@ Item {
     }
 
     function headerTitle() {
-        if (batchMode) return "批量管理"
-        if (library.tagFilter.length) return "标签 · " + library.tagFilter
-        if (library.collection === "reading") return "正在读"
-        if (library.collection === "finished") return "已读完"
-        if (library.collection === "recent") return "最近阅读"
-        if (library.collection === "favorites") return "我的收藏"
-        return library.collection === "all" ? "我的书架" : library.collection
+        if (batchMode) return qsTranslate("MoRead", "批量管理")
+        if (library.tagFilter.length) return qsTranslate("MoRead", "标签 · ") + library.tagFilter
+        if (library.collection === "reading") return qsTranslate("MoRead", "正在读")
+        if (library.collection === "finished") return qsTranslate("MoRead", "已读完")
+        if (library.collection === "recent") return qsTranslate("MoRead", "最近阅读")
+        if (library.collection === "favorites") return qsTranslate("MoRead", "我的收藏")
+        return library.collection === "all" ? qsTranslate("MoRead", "我的书架") : library.collection
     }
 
     function headerEyebrow() {
-        if (library.collection === "reading") return "READING  ·  正在读"
-        if (library.collection === "finished") return "FINISHED  ·  已读完"
-        if (library.collection === "recent") return "RECENT  ·  最近阅读"
-        if (library.collection === "favorites") return "FAVORITES  ·  我的收藏"
-        return "LIBRARY  ·  我的书架"
+        if (library.collection === "reading") return qsTranslate("MoRead", "READING  ·  正在读")
+        if (library.collection === "finished") return qsTranslate("MoRead", "FINISHED  ·  已读完")
+        if (library.collection === "recent") return qsTranslate("MoRead", "RECENT  ·  最近阅读")
+        if (library.collection === "favorites") return qsTranslate("MoRead", "FAVORITES  ·  我的收藏")
+        return qsTranslate("MoRead", "LIBRARY  ·  我的书架")
     }
 
     function headerSubtitle() {
-        if (batchMode) return "已选择 " + selectedCount + " 本，共 " + library.count + " 本"
+        if (batchMode) return qsTranslate("MoRead", "已选择 %1 本，共 %2 本").arg(selectedCount).arg(library.count)
         if (library.tagFilter.length || ["all", "recent", "favorites"].indexOf(library.collection) < 0)
-            return "筛选出 " + library.count + " 本书 · 点击「全部书籍」清除筛选"
+            return qsTranslate("MoRead", "筛选出 ") + library.count + qsTranslate("MoRead", " 本书 · 点击「全部书籍」清除筛选")
         if (library.collection === "recent")
-            return "共 " + library.count + " 本已翻开的书，继续上次的旅程"
+            return qsTranslate("MoRead", "共 %1 本已翻开的书，继续上次的旅程").arg(library.count)
         if (library.collection === "favorites")
-            return "共 " + library.count + " 本心动收藏"
+            return qsTranslate("MoRead", "共 %1 本心动收藏").arg(library.count)
+        if (Theme.english && header.width < 700)
+            return library.count === 1 ? qsTranslate("MoRead", "1 本书") : qsTranslate("MoRead", "%1 本书").arg(library.count)
         var stats = library.readingStatsText
-        return "共 " + library.count + " 本藏书，在读 " + library.readingCount + " 本，已读完 " + library.finishedCount + " 本"
+        return qsTranslate("MoRead", "共 %1 本藏书，在读 %2 本，已读完 %3 本").arg(library.count).arg(library.readingCount).arg(library.finishedCount)
                + (stats ? " · " + stats : "")
     }
 
     function emptyTitle() {
-        if (library.loadError) return "书库未能加载"
-        if (library.totalCount === 0) return "书架还空着"
+        if (library.loadError) return qsTranslate("MoRead", "书库未能加载")
+        if (library.totalCount === 0) return qsTranslate("MoRead", "书架还空着")
         if (library.collection === "favorites" && library.searchQuery.length === 0 && library.formatFilter === "all")
-            return "还没有收藏的书"
+            return qsTranslate("MoRead", "还没有收藏的书")
         if (library.collection === "recent" && library.searchQuery.length === 0 && library.formatFilter === "all")
-            return "还没有阅读记录"
-        return "没有找到相关的书"
+            return qsTranslate("MoRead", "还没有阅读记录")
+        return qsTranslate("MoRead", "没有找到相关的书")
     }
 
     function emptyDescription() {
         if (library.loadError) return library.loadError
         if (library.totalCount === 0)
-            return "拖入电子书、论文、文档或漫画，也可以从文件夹导入。支持 EPUB、PDF、TXT、Kindle、DOCX、Markdown、DjVu、XPS、CHM、CBZ、CBR、CB7 等格式。"
+            return qsTranslate("MoRead", "拖入电子书、论文、文档或漫画，也可以从文件夹导入。支持 EPUB、PDF、TXT、Kindle、DOCX、Markdown、DjVu、XPS、CHM、CBZ、CBR、CB7 等格式。")
         if (library.collection === "favorites" && library.searchQuery.length === 0 && library.formatFilter === "all")
-            return "在书籍卡片上点亮星标，喜欢的故事会一直留在这里。"
+            return qsTranslate("MoRead", "在书籍卡片上点亮星标，喜欢的故事会一直留在这里。")
         if (library.collection === "recent" && library.searchQuery.length === 0 && library.formatFilter === "all")
-            return "打开一本书，你的阅读进度会自动保存在这里。"
-        return "换一个关键词，或者清除筛选条件再试试。"
+            return qsTranslate("MoRead", "打开一本书，你的阅读进度会自动保存在这里。")
+        return qsTranslate("MoRead", "换一个关键词，或者清除筛选条件再试试。")
     }
 
     Rectangle {
@@ -359,6 +362,7 @@ Item {
                     width: parent.width
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
+                    objectName: "shelfHeading"
                     text: headerTitle()
                     color: Theme.ink
                     font.family: Theme.displayFont
@@ -386,14 +390,14 @@ Item {
                     objectName: "selectAllBooks"
                     compact: true
                     primary: false
-                    text: root.selectedCount === library.count ? "取消全选" : "全选当前书架"
+                    text: root.selectedCount === library.count ? qsTranslate("MoRead", "取消全选") : qsTranslate("MoRead", "全选当前书架")
                     onClicked: root.selectedIds = root.selectedCount === library.count ? [] : library.visibleBookIds()
                 }
                 PillButton {
                     objectName: "removeSelected"
                     compact: true
                     icon: "trash"
-                    text: "移出书架"
+                    text: qsTranslate("MoRead", "移出书架")
                     accentColor: Theme.danger
                     enabled: root.selectedCount > 0
                     onClicked: root.confirmRemove(root.selectedIds)
@@ -402,7 +406,7 @@ Item {
                     compact: true
                     outline: true
                     primary: false
-                    text: "完成"
+                    text: qsTranslate("MoRead", "完成")
                     onClicked: root.endSelection()
                 }
             }
@@ -455,7 +459,8 @@ Item {
                             selectedTextColor: "#FFFFFF"
                             selectByMouse: true
                             clip: true
-                            placeholderText: root.compact ? "书名、作者" : "搜索书名、作者或格式"
+                            Accessible.name: placeholderText
+                            placeholderText: root.compact ? qsTranslate("MoRead", "书名、作者") : qsTranslate("MoRead", "搜索书名、作者或格式")
                             placeholderTextColor: Theme.faint
                             onTextEdited: searchTimer.restart()
                             onAccepted: library.setSearchQuery(text)
@@ -470,7 +475,7 @@ Item {
                             buttonSize: 28
                             iconSize: 14
                             iconColor: Theme.muted
-                            tooltip: "清空搜索"
+                            tooltip: qsTranslate("MoRead", "清空搜索")
                             Layout.alignment: Qt.AlignVCenter
                             onClicked: {
                                 searchInput.text = ""
@@ -500,27 +505,35 @@ Item {
 
                 IconButton {
                     objectName: "openStudy"
-                    visible: header.width >= 775
+                    visible: header.width >= 800
                     enabled: !library.loadError
                     icon: "book_marked"
                     iconSize: 19
                     buttonSize: 36
-                    tooltip: "笔记与文献"
+                    tooltip: qsTranslate("MoRead", "笔记与文献")
                     onClicked: { root.ftsOpen = false; study.open() }
                 }
 
                 // Sort control.
                 Item {
                     id: sortButton
-                    Layout.preferredWidth: sortPill.width
+                    readonly property bool condensed: header.width < 715
+                    Layout.preferredWidth: condensed ? 34 : sortPill.width
                     Layout.preferredHeight: 40
                     PillButton {
                         id: sortPill
+                        visible: !sortButton.condensed
                         compact: true
                         primary: false
                         outline: false
                         icon: "arrow_up_down"
-                        text: library.sortMode === "title" ? "书名排序" : (library.sortMode === "added" ? "最近添加" : "最近阅读")
+                        text: library.sortMode === "title" ? qsTranslate("MoRead", "书名排序") : (library.sortMode === "added" ? qsTranslate("MoRead", "最近添加") : qsTranslate("MoRead", "最近阅读"))
+                        onClicked: sortMenu.popup(sortButton, 0, 44)
+                    }
+                    IconButton {
+                        visible: sortButton.condensed
+                        icon: "arrow_up_down"; buttonSize: 34
+                        tooltip: qsTranslate("MoRead", "排序方式")
                         onClicked: sortMenu.popup(sortButton, 0, 44)
                     }
                 }
@@ -531,7 +544,7 @@ Item {
                     compact: root.compact
                     Layout.preferredHeight: 40
                     icon: "plus"
-                    text: root.compact ? "导入" : "导入图书"
+                    text: root.compact ? qsTranslate("MoRead", "导入") : qsTranslate("MoRead", "导入图书")
                     onClicked: importDialog.open()
                 }
                 PillButton {
@@ -541,8 +554,29 @@ Item {
                     compact: true
                     primary: false
                     icon: "ellipsis"
-                    text: "更多"
+                    text: qsTranslate("MoRead", "更多")
                     onClicked: moreMenu.popup(moreButton, moreButton.width - moreMenu.width, 46)
+                }
+                PillButton {
+                    visible: header.width > 955
+                    objectName: visible ? "startSettings" : ""
+                    Layout.preferredHeight: 40
+                    compact: true
+                    primary: false
+                    icon: "settings_2"
+                    text: qsTranslate("MoRead", "设置")
+                    Accessible.description: qsTranslate("MoRead", "设置 · 界面语言 (Ctrl+,)")
+                    onClicked: root.settingsRequested()
+                }
+                IconButton {
+                    visible: header.width <= 955
+                    objectName: visible ? "startSettings" : ""
+                    icon: "settings_2"
+                    buttonSize: 38
+                    iconSize: 20
+                    iconColor: Theme.accent
+                    tooltip: qsTranslate("MoRead", "设置 · 界面语言 (Ctrl+,)")
+                    onClicked: root.settingsRequested()
                 }
             }
         }
@@ -574,7 +608,7 @@ Item {
                     Layout.fillWidth: true
                     Icon { name: "search"; size: 16; color: Theme.accent }
                     Text {
-                        text: library.pendingIndexes > 0 ? "书库全文搜索 · 还有 " + library.pendingIndexes + " 本正在索引" : "书库全文搜索"
+                        text: library.pendingIndexes > 0 ? qsTranslate("MoRead", "书库全文搜索 · 还有 ") + library.pendingIndexes + qsTranslate("MoRead", " 本正在索引") : qsTranslate("MoRead", "书库全文搜索")
                         color: Theme.ink
                         font.family: Theme.uiFont
                         font.pixelSize: 14
@@ -587,7 +621,7 @@ Item {
                         iconSize: 14
                         iconColor: Theme.muted
                         hoverBg: Theme.bgDeep
-                        tooltip: "关闭"
+                        tooltip: qsTranslate("MoRead", "关闭")
                         onClicked: root.ftsOpen = false
                     }
                 }
@@ -605,7 +639,7 @@ Item {
                         anchors.leftMargin: 10
                         anchors.rightMargin: 10
                         background: null
-                        placeholderText: "输入关键词，搜索全部书籍正文…"
+                        placeholderText: qsTranslate("MoRead", "输入关键词，搜索全部书籍正文…")
                         color: Theme.ink
                         font.family: Theme.uiFont
                         font.pixelSize: 13
@@ -671,8 +705,8 @@ Item {
                     Text {
                         visible: root.ftsResults.length === 0
                         anchors.centerIn: parent
-                        text: (root.findingText || ftsTimer.running) ? "搜索中…" : !ftsInput.text.trim().length ? "输入关键词，查找书库中的正文"
-                              : library.pendingIndexes > 0 ? "索引完成后会自动更新结果" : "没有找到匹配的正文"
+                        text: (root.findingText || ftsTimer.running) ? qsTranslate("MoRead", "搜索中…") : !ftsInput.text.trim().length ? qsTranslate("MoRead", "输入关键词，查找书库中的正文")
+                              : library.pendingIndexes > 0 ? qsTranslate("MoRead", "索引完成后会自动更新结果") : qsTranslate("MoRead", "没有找到匹配的正文")
                         color: Theme.faint
                         font.family: Theme.uiFont
                         font.pixelSize: 12
@@ -765,7 +799,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Text {
-                            text: root.hero.hasStarted ? "继续阅读  ·  CONTINUE READING" : "新书上架  ·  NEW ARRIVAL"
+                            text: root.hero.hasStarted ? qsTranslate("MoRead", "继续阅读  ·  CONTINUE READING") : qsTranslate("MoRead", "新书上架  ·  NEW ARRIVAL")
                             color: "#E2BF85"
                             font.family: Theme.uiFont
                             font.pixelSize: 10
@@ -833,7 +867,7 @@ Item {
                             anchors.centerIn: parent
                             spacing: 8
                             Text {
-                                text: root.hero.hasStarted ? "继续阅读" : "开始阅读"
+                                text: root.hero.hasStarted ? qsTranslate("MoRead", "继续阅读") : qsTranslate("MoRead", "开始阅读")
                                 color: "#1B2C24"
                                 font.family: Theme.uiFont
                                 font.pixelSize: 14
@@ -961,6 +995,7 @@ Item {
                     onFavoriteRequested: (id) => library.toggleFavorite(id)
                     onRevealRequested: (id) => library.revealBook(id)
                     onEditRequested: (id) => root.openEdit(id)
+                    onInspectionRequested: (id) => root.inspectionRequested(library.getBook(id).filePath)
                     onOrganizeRequested: (id) => root.openOrganize(id)
                     onCoverRequested: (id) => {
                         root.editId = id
@@ -968,7 +1003,7 @@ Item {
                     }
                     onNewWindowRequested: (id) => {
                         if (!library.openInNewWindow(id))
-                            root.toast("无法在新窗口打开，请刷新书架后重试", "info")
+                            root.toast(qsTranslate("MoRead", "无法在新窗口打开，请刷新书架后重试"), "info")
                     }
                     onRemoveRequested: (id) => root.confirmRemove([id])
                 }
@@ -1054,21 +1089,21 @@ Item {
                         PillButton {
                             visible: library.totalCount === 0
                             icon: library.loadError ? "rotate_ccw" : "plus"
-                            text: library.loadError ? "重新加载" : "导入图书"
+                            text: library.loadError ? qsTranslate("MoRead", "重新加载") : qsTranslate("MoRead", "导入图书")
                             onClicked: library.loadError ? library.refresh() : importDialog.open()
                         }
                         PillButton {
                             visible: !!library.loadError
                             outline: true
                             icon: "folder_open"
-                            text: "打开书库目录"
-                            onClicked: if (!library.openDataFolder()) root.toast("无法打开书库目录", "info")
+                            text: qsTranslate("MoRead", "打开书库目录")
+                            onClicked: if (!library.openDataFolder()) root.toast(qsTranslate("MoRead", "无法打开书库目录"), "info")
                         }
                         PillButton {
                             visible: library.totalCount !== 0
                             outline: root.collection !== "favorites" || library.searchQuery.length > 0 || library.formatFilter !== "all"
                             icon: "rotate_ccw"
-                            text: library.collection === "favorites" && library.searchQuery.length === 0 && library.formatFilter === "all" ? "去全部书籍" : "清除筛选"
+                            text: library.collection === "favorites" && library.searchQuery.length === 0 && library.formatFilter === "all" ? qsTranslate("MoRead", "去全部书籍") : qsTranslate("MoRead", "清除筛选")
                             onClicked: {
                                 if (library.collection === "favorites" && library.searchQuery.length === 0 && library.formatFilter === "all")
                                     library.setCollection("all")
@@ -1098,15 +1133,15 @@ Item {
             border.color: Theme.line
         }
         Action {
-            text: "最近阅读"
+            text: qsTranslate("MoRead", "最近阅读")
             onTriggered: library.setSortMode("recent")
         }
         Action {
-            text: "最近添加"
+            text: qsTranslate("MoRead", "最近添加")
             onTriggered: library.setSortMode("added")
         }
         Action {
-            text: "书名排序"
+            text: qsTranslate("MoRead", "书名排序")
             onTriggered: library.setSortMode("title")
         }
         delegate: MenuItem {
@@ -1118,9 +1153,9 @@ Item {
                 leftPadding: 8
                 anchors.verticalCenter: parent.verticalCenter
                 Icon {
-                    visible: (sortItem.text === "最近阅读" && library.sortMode === "recent")
-                             || (sortItem.text === "最近添加" && library.sortMode === "added")
-                             || (sortItem.text === "书名排序" && library.sortMode === "title")
+                    visible: (sortItem.text === qsTranslate("MoRead", "最近阅读") && library.sortMode === "recent")
+                             || (sortItem.text === qsTranslate("MoRead", "最近添加") && library.sortMode === "added")
+                             || (sortItem.text === qsTranslate("MoRead", "书名排序") && library.sortMode === "title")
                     name: "check"
                     size: 15
                     color: Theme.accent
@@ -1192,82 +1227,89 @@ Item {
             background: Rectangle { radius: 8; color: moreItem.highlighted ? Theme.bgDeep : "transparent" }
         }
         Action {
-            text: "批量管理…"
+            text: qsTranslate("MoRead", "批量管理…")
             property string iconName: "check"
             enabled: library.count > 0
             onTriggered: { root.ftsOpen = false; root.batchMode = true; root.forceActiveFocus() }
         }
-        Action { text: "导入文件夹…"; enabled: !library.loadError; property string iconName: "folder_open"; onTriggered: folderDialog.open() }
-        Action { text: "以引用方式导入（不复制文件）…"; enabled: !library.loadError; property string iconName: "external_link"; onTriggered: linkDialog.open() }
-        Action { text: "书库全文搜索…  Ctrl+Shift+F"; property string iconName: "search"; onTriggered: root.toggleFts() }
+        Action { text: qsTranslate("MoRead", "设置与语言…    Ctrl+,"); property string iconName: "settings_2"; onTriggered: root.settingsRequested() }
         Action {
-            text: "笔记、文献与离线词典…"
+            objectName: "shelfInspect"
+            text: qsTranslate("MoRead", "文档检查…  Ctrl+Shift+I")
+            property string iconName: "scan_text"
+            onTriggered: { root.ftsOpen = false; root.inspectionRequested("") }
+        }
+        Action { text: qsTranslate("MoRead", "导入文件夹…"); enabled: !library.loadError; property string iconName: "folder_open"; onTriggered: folderDialog.open() }
+        Action { text: qsTranslate("MoRead", "以引用方式导入（不复制文件）…"); enabled: !library.loadError; property string iconName: "external_link"; onTriggered: linkDialog.open() }
+        Action { text: qsTranslate("MoRead", "书库全文搜索…  Ctrl+Shift+F"); property string iconName: "search"; onTriggered: root.toggleFts() }
+        Action {
+            text: qsTranslate("MoRead", "笔记、文献与离线词典…")
             enabled: !library.loadError
             property string iconName: "book_marked"
             onTriggered: { root.ftsOpen = false; study.open() }
         }
         Action {
-            text: "OPDS 与 WebDAV…"
+            text: qsTranslate("MoRead", "OPDS 与 WebDAV…")
             enabled: !library.busy && !library.loadError
             property string iconName: "external_link"
             onTriggered: { root.ftsOpen = false; catalogCenter.open() }
         }
         Action {
             objectName: "libraryCheckUpdates"
-            text: "检查更新…"
+            text: qsTranslate("MoRead", "检查更新…")
             property string iconName: "rotate_ccw"
             onTriggered: root.checkUpdatesRequested()
         }
         MenuSeparator {}
         Action {
-            text: "新建分类…"
+            text: qsTranslate("MoRead", "新建分类…")
             enabled: !library.loadError
             property string iconName: "layers"
             onTriggered: { newCollectionDialog.open(); Qt.callLater(function() { newCollectionInput.forceActiveFocus() }) }
         }
         Action {
-            text: "分类与标签筛选…"
+            text: qsTranslate("MoRead", "分类与标签筛选…")
             property string iconName: "list_tree"
             onTriggered: categoryDialog.open()
         }
         Action {
-            text: "清除全部筛选"
+            text: qsTranslate("MoRead", "清除全部筛选")
             property string iconName: "x"
             onTriggered: root.resetFilters()
         }
         MenuSeparator {}
         Action {
-            text: "备份书库"
+            text: qsTranslate("MoRead", "备份书库")
             enabled: !library.loadError
             property string iconName: "upload"
             onTriggered: library.backupAuto()
         }
-        Action { text: "从备份恢复…"; property string iconName: "rotate_ccw"; onTriggered: restoreDialog.open() }
+        Action { text: qsTranslate("MoRead", "从备份恢复…"); property string iconName: "rotate_ccw"; onTriggered: restoreDialog.open() }
         Action {
-            text: "导出书库为 JSON"
+            text: qsTranslate("MoRead", "导出书库为 JSON")
             enabled: !library.loadError
             property string iconName: "file_text"
             onTriggered: library.exportJson()
         }
         Action {
-            text: "检测丢失的书籍文件"
+            text: qsTranslate("MoRead", "检测丢失的书籍文件")
             enabled: !library.loadError
             property string iconName: "circle_alert"
             onTriggered: {
                 var n = library.scanMissing()
-                root.toast(n > 0 ? ("发现 " + n + " 本书的文件已丢失或移动") : "所有书籍文件都在原位置", n > 0 ? "circle_alert" : "circle_check")
+                root.toast(n > 0 ? (qsTranslate("MoRead", "发现 ") + n + qsTranslate("MoRead", " 本书的文件已丢失或移动")) : qsTranslate("MoRead", "所有书籍文件都在原位置"), n > 0 ? "circle_alert" : "circle_check")
             }
         }
         Action {
-            text: "打开书库目录"
+            text: qsTranslate("MoRead", "打开书库目录")
             property string iconName: "folder_open"
-            onTriggered: if (!library.openDataFolder()) root.toast("无法打开书库目录", "info")
+            onTriggered: if (!library.openDataFolder()) root.toast(qsTranslate("MoRead", "无法打开书库目录"), "info")
         }
     }
 
     FolderDialog {
         id: folderDialog
-        title: "选择要批量导入的文件夹"
+        title: qsTranslate("MoRead", "选择要批量导入的文件夹")
         onAccepted: {
             root.importRequested([selectedFolder], false, false)
         }
@@ -1275,9 +1317,9 @@ Item {
 
     FileDialog {
         id: linkDialog
-        title: "以引用方式导入（不复制原文件）"
+        title: qsTranslate("MoRead", "以引用方式导入（不复制原文件）")
         fileMode: FileDialog.OpenFiles
-        nameFilters: library.fileDialogFilter().split(";;")
+        nameFilters: { const language = library.preferences.uiLanguage; return library.fileDialogFilter().split(";;") }
         onAccepted: {
             root.importRequested(selectedFiles, true, false)
         }
@@ -1286,7 +1328,7 @@ Item {
     FileDialog {
         id: missingDialog
         fileMode: FileDialog.OpenFile
-        nameFilters: library.fileDialogFilter().split(";;")
+        nameFilters: { const language = library.preferences.uiLanguage; return library.fileDialogFilter().split(";;") }
         onAccepted: {
             var result = library.restoreMissingBook(root.missingId, root.localPath(selectedFile))
             root.toast(result.message, result.ok ? "circle_check" : "info")
@@ -1295,9 +1337,9 @@ Item {
 
     FileDialog {
         id: restoreDialog
-        title: "选择书库备份文件"
+        title: qsTranslate("MoRead", "选择书库备份文件")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["MoRead 书库备份 (*.zip)"]
+        nameFilters: [qsTranslate("MoRead", "MoRead 书库备份 (*.zip)")]
         onAccepted: {
             restoreConfirm.path = root.localPath(selectedFile)
             restoreConfirm.open()
@@ -1318,7 +1360,7 @@ Item {
         contentItem: ColumnLayout {
             spacing: 14
             Text {
-                text: "从备份恢复书库"
+                text: qsTranslate("MoRead", "从备份恢复书库")
                 font { family: Theme.uiFont; pixelSize: 18; weight: Font.DemiBold }
                 color: Theme.ink
             }
@@ -1331,7 +1373,7 @@ Item {
                 color: Theme.muted
             }
             Text {
-                text: "恢复将替换当前书架、阅读进度、书签、笔记和书库副本。恢复前会自动在 backups 文件夹保存一份当前书库。请先关闭其他阅读窗口。"
+                text: qsTranslate("MoRead", "恢复将替换当前书架、阅读进度、书签、笔记和书库副本。恢复前会自动在 backups 文件夹保存一份当前书库。请先关闭其他阅读窗口。")
                 wrapMode: Text.Wrap
                 lineHeight: 1.4
                 Layout.fillWidth: true
@@ -1345,12 +1387,12 @@ Item {
                 PillButton {
                     compact: true
                     outline: true
-                    text: "取消"
+                    text: qsTranslate("MoRead", "取消")
                     onClicked: restoreConfirm.close()
                 }
                 PillButton {
                     compact: true
-                    text: "确认恢复"
+                    text: qsTranslate("MoRead", "确认恢复")
                     accentColor: Theme.danger
                     onClicked: {
                         restoreConfirm.close()
@@ -1361,7 +1403,7 @@ Item {
                             root.ftsOpen = false
                             root.ftsResults = []
                         }
-                        root.toast(res.message || (res.ok ? "已恢复" : "恢复失败"), res.ok ? "circle_check" : "info")
+                        root.toast(res.message || (res.ok ? qsTranslate("MoRead", "已恢复") : qsTranslate("MoRead", "恢复失败")), res.ok ? "circle_check" : "info")
                     }
                 }
             }
@@ -1370,18 +1412,18 @@ Item {
 
     FileDialog {
         id: coverDialog
-        title: "选择封面图片"
+        title: qsTranslate("MoRead", "选择封面图片")
         fileMode: FileDialog.OpenFile
-        nameFilters: ["图片 (*.jpg *.jpeg *.png *.webp *.bmp)"]
+        nameFilters: [qsTranslate("MoRead", "图片 (*.jpg *.jpeg *.png *.webp *.bmp)")]
         onAccepted: {
             var ok = library.setBookCoverFromFile(root.editId, root.localPath(selectedFile))
-            root.toast(ok ? "封面已更新" : "无法设置封面", "eye")
+            root.toast(ok ? qsTranslate("MoRead", "封面已更新") : qsTranslate("MoRead", "无法设置封面"), "eye")
         }
     }
 
     FolderDialog {
         id: assetsDialog
-        title: "选择原文档所在文件夹，更新书架副本引用的图片和样式"
+        title: qsTranslate("MoRead", "选择原文档所在文件夹，更新书架副本引用的图片和样式")
         onAccepted: {
             const result = library.reconnectAssets(root.editId, selectedFolder)
             root.toast(result.message, result.ok ? "circle_check" : "info")
@@ -1404,7 +1446,7 @@ Item {
             Item { width: 1; height: 14 }
             Text {
                 x: 24
-                text: "编辑书籍信息"
+                text: qsTranslate("MoRead", "编辑书籍信息")
                 color: Theme.ink
                 font.family: Theme.displayFont
                 font.pixelSize: 19
@@ -1417,11 +1459,11 @@ Item {
                 rowSpacing: 8
                 Repeater {
                     model: [
-                        { "key": "title", "label": "书名" },
-                        { "key": "author", "label": "作者" },
-                        { "key": "publisher", "label": "出版社" },
+                        { "key": "title", "label": qsTranslate("MoRead", "书名") },
+                        { "key": "author", "label": qsTranslate("MoRead", "作者") },
+                        { "key": "publisher", "label": qsTranslate("MoRead", "出版社") },
                         { "key": "isbn", "label": "ISBN" },
-                        { "key": "language", "label": "语言" }
+                        { "key": "language", "label": qsTranslate("MoRead", "语言") }
                     ]
                     delegate: Row {
                         spacing: 6
@@ -1467,7 +1509,7 @@ Item {
             Row {
                 x: 24
                 spacing: 6
-                Text { text: "简介"; width: 46; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted; font.family: Theme.uiFont; font.pixelSize: 12 }
+                Text { text: qsTranslate("MoRead", "简介"); width: 46; anchors.verticalCenter: parent.verticalCenter; color: Theme.muted; font.family: Theme.uiFont; font.pixelSize: 12 }
                 Rectangle {
                     width: 382
                     height: 92
@@ -1491,13 +1533,13 @@ Item {
             Row {
                 x: 24
                 spacing: 10
-                PillButton { compact: true; primary: false; outline: true; icon: "eye"; text: "更换封面…"; onClicked: coverDialog.open() }
+                PillButton { compact: true; primary: false; outline: true; icon: "eye"; text: qsTranslate("MoRead", "更换封面…"); onClicked: coverDialog.open() }
                 PillButton {
                     visible: root.canReconnectAssets
                     compact: true
                     primary: false
                     outline: true
-                    text: "重新关联图片和样式…"
+                    text: qsTranslate("MoRead", "重新关联图片和样式…")
                     onClicked: assetsDialog.open()
                 }
             }
@@ -1506,8 +1548,8 @@ Item {
                 anchors.right: parent.right
                 anchors.rightMargin: 24
                 spacing: 10
-                PillButton { compact: true; outline: true; text: "取消"; onClicked: editDialog.close() }
-                PillButton { objectName: "saveMetadata"; compact: true; text: "保存"; onClicked: root.saveEdit() }
+                PillButton { compact: true; outline: true; text: qsTranslate("MoRead", "取消"); onClicked: editDialog.close() }
+                PillButton { objectName: "saveMetadata"; compact: true; text: qsTranslate("MoRead", "保存"); onClicked: root.saveEdit() }
             }
             Item { width: 1; height: 14 }
         }
@@ -1529,26 +1571,26 @@ Item {
             Item { width: 1; height: 14 }
             Text {
                 x: 24
-                text: "分类与标签"
+                text: qsTranslate("MoRead", "分类与标签")
                 color: Theme.ink
                 font.family: Theme.displayFont
                 font.pixelSize: 19
                 font.weight: Font.DemiBold
             }
-            Text { x: 24; width: 382; text: "多个名称用逗号分隔。点击下方已有的分类或标签即可添加或移除。"; color: Theme.muted; font.family: Theme.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap }
+            Text { x: 24; width: 382; text: qsTranslate("MoRead", "多个名称用逗号分隔。点击下方已有的分类或标签即可添加或移除。"); color: Theme.muted; font.family: Theme.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap }
             Column {
                 x: 24
                 spacing: 6
-                Text { text: "分类"; color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 12; font.weight: Font.DemiBold }
+                Text { text: qsTranslate("MoRead", "分类"); color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 12; font.weight: Font.DemiBold }
                 Rectangle {
                     width: 382; height: 36; radius: 8; color: Theme.bg; border.width: 1; border.color: Theme.line
-                    TextField { id: orgCollections; objectName: "bookCollections"; anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; background: null; color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 13; verticalAlignment: TextInput.AlignVCenter; placeholderText: "例如：历史，技术"; selectByMouse: true }
+                    TextField { id: orgCollections; objectName: "bookCollections"; anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; background: null; color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 13; verticalAlignment: TextInput.AlignVCenter; placeholderText: qsTranslate("MoRead", "例如：历史，技术"); selectByMouse: true }
                 }
                 Item { width: 1; height: 2 }
-                Text { text: "标签"; color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 12; font.weight: Font.DemiBold }
+                Text { text: qsTranslate("MoRead", "标签"); color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 12; font.weight: Font.DemiBold }
                 Rectangle {
                     width: 382; height: 36; radius: 8; color: Theme.bg; border.width: 1; border.color: Theme.line
-                    TextField { id: orgTags; objectName: "bookTags"; anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; background: null; color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 13; verticalAlignment: TextInput.AlignVCenter; placeholderText: "例如：散文，山海"; selectByMouse: true }
+                    TextField { id: orgTags; objectName: "bookTags"; anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; background: null; color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 13; verticalAlignment: TextInput.AlignVCenter; placeholderText: qsTranslate("MoRead", "例如：散文，山海"); selectByMouse: true }
                 }
                 Item { width: 1; height: 4 }
                 Flickable {
@@ -1566,9 +1608,9 @@ Item {
                             model: {
                                 var all = []
                                 var cs = library.customCollections || []
-                                for (var i = 0; i < cs.length; ++i) all.push("分类:" + cs[i])
+                                for (var i = 0; i < cs.length; ++i) all.push(qsTranslate("MoRead", "分类:") + cs[i])
                                 var ts = library.allTags || []
-                                for (var j = 0; j < ts.length; ++j) all.push("标签:" + ts[j])
+                                for (var j = 0; j < ts.length; ++j) all.push(qsTranslate("MoRead", "标签:") + ts[j])
                                 return all
                             }
                             delegate: Rectangle {
@@ -1578,7 +1620,7 @@ Item {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
-                                        var field = modelData.indexOf("分类:") === 0 ? orgCollections : orgTags
+                                        var field = modelData.indexOf(qsTranslate("MoRead", "分类:")) === 0 ? orgCollections : orgTags
                                         var value = modelData.substring(3)
                                         var names = root.splitNames(field.text)
                                         var at = names.indexOf(value)
@@ -1600,8 +1642,8 @@ Item {
                 anchors.right: parent.right
                 anchors.rightMargin: 24
                 spacing: 10
-                PillButton { compact: true; outline: true; text: "取消"; onClicked: organizeDialog.close() }
-                PillButton { objectName: "saveOrganize"; compact: true; text: "保存"; onClicked: root.saveOrganize() }
+                PillButton { compact: true; outline: true; text: qsTranslate("MoRead", "取消"); onClicked: organizeDialog.close() }
+                PillButton { objectName: "saveOrganize"; compact: true; text: qsTranslate("MoRead", "保存"); onClicked: root.saveOrganize() }
             }
             Item { width: 1; height: 14 }
         }
@@ -1614,7 +1656,7 @@ Item {
             if (tag) library.setTagFilter(name)
             else if (name.length) library.setCollection(name)
         }
-        onRemoved: root.toast("已删除分类，图书已保留", "check")
+        onRemoved: root.toast(qsTranslate("MoRead", "已删除分类，图书已保留"), "check")
     }
 
     // New collection dialog.
@@ -1631,22 +1673,22 @@ Item {
         contentItem: Column {
             spacing: 12
             Item { width: 1; height: 16 }
-            Text { x: 22; text: "新建分类"; color: Theme.ink; font.family: Theme.displayFont; font.pixelSize: 18; font.weight: Font.DemiBold }
+            Text { x: 22; text: qsTranslate("MoRead", "新建分类"); color: Theme.ink; font.family: Theme.displayFont; font.pixelSize: 18; font.weight: Font.DemiBold }
             Rectangle {
                 x: 22; width: 316; height: 36; radius: 8; color: Theme.bg; border.width: 1; border.color: Theme.line
                 TextField {
                     id: newCollectionInput
                     anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
                     background: null; color: Theme.ink; font.family: Theme.uiFont; font.pixelSize: 13
-                    verticalAlignment: TextInput.AlignVCenter; placeholderText: "分类名称"
+                    verticalAlignment: TextInput.AlignVCenter; placeholderText: qsTranslate("MoRead", "分类名称")
                     onAccepted: root.createCollection()
                 }
             }
             Row {
                 anchors.right: parent.right; anchors.rightMargin: 22; spacing: 10
-                PillButton { compact: true; outline: true; text: "取消"; onClicked: newCollectionDialog.close() }
+                PillButton { compact: true; outline: true; text: qsTranslate("MoRead", "取消"); onClicked: newCollectionDialog.close() }
                 PillButton {
-                    compact: true; text: "创建"
+                    compact: true; text: qsTranslate("MoRead", "创建")
                     onClicked: root.createCollection()
                 }
             }
@@ -1657,9 +1699,9 @@ Item {
     // Import dialog.
     FileDialog {
         id: importDialog
-        title: root.visible ? "导入电子书" : "打开电子书并加入书架"
+        title: root.visible ? qsTranslate("MoRead", "导入电子书") : qsTranslate("MoRead", "打开电子书并加入书架")
         fileMode: FileDialog.OpenFiles
-        nameFilters: library.fileDialogFilter().split(";;")
+        nameFilters: { const language = library.preferences.uiLanguage; return library.fileDialogFilter().split(";;") }
         onAccepted: {
             if (selectedFiles && selectedFiles.length > 0)
                 root.importRequested(selectedFiles, false, !root.visible)
@@ -1700,7 +1742,7 @@ Item {
                 Column {
                     spacing: 1
                     Text {
-                        text: "移出书架"
+                        text: qsTranslate("MoRead", "移出书架")
                         color: Theme.ink
                         font.family: Theme.uiFont
                         font.pixelSize: 18
@@ -1721,7 +1763,7 @@ Item {
             Text {
                 x: 26
                 width: parent.width - 52
-                text: "将删除所选图书在书库中的副本、阅读进度、书签和笔记。导入前的原始文件以及引用的文件会保留。"
+                text: qsTranslate("MoRead", "将删除所选图书在书库中的副本、阅读进度、书签和笔记。导入前的原始文件以及引用的文件会保留。")
                 color: Theme.inkSoft
                 font.family: Theme.uiFont
                 font.pixelSize: 13
@@ -1736,13 +1778,13 @@ Item {
                 PillButton {
                     outline: true
                     compact: true
-                    text: "取消"
+                    text: qsTranslate("MoRead", "取消")
                     onClicked: removeDialog.close()
                 }
                 PillButton {
                     compact: true
                     objectName: "confirmRemoveBooks"
-                    text: "移出书架"
+                    text: qsTranslate("MoRead", "移出书架")
                     accentColor: Theme.danger
                     onClicked: {
                         if (!root.releaseBooks(root.pendingRemoveIds)) return
@@ -1750,7 +1792,7 @@ Item {
                         if (count > 0) {
                             removeDialog.close()
                             root.endSelection()
-                            root.toast("已移出 " + count + " 本书", "trash")
+                            root.toast(qsTranslate("MoRead", "已移出 ") + count + qsTranslate("MoRead", " 本书"), "trash")
                         }
                     }
                 }

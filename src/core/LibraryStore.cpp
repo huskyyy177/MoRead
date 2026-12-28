@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "LibraryStore.h"
 #include "BookData.h"
 #include <QDataStream>
@@ -19,6 +20,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QStandardPaths>
 #include <QUuid>
 #include <QVariant>
@@ -85,6 +87,13 @@ void ensureSchema(QSqlDatabase &db)
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS margin_notes (book_id TEXT PRIMARY KEY, json TEXT, updated_at INTEGER)"));
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS ocr_pages (book_id TEXT NOT NULL,page INTEGER NOT NULL,"
                           "stamp TEXT NOT NULL,body TEXT,geometry BLOB,search_row INTEGER, PRIMARY KEY(book_id,page)) WITHOUT ROWID"));
+    if (!db.record(QStringLiteral("ocr_pages")).contains(QStringLiteral("analysis")))
+        q.exec(QStringLiteral("ALTER TABLE ocr_pages ADD COLUMN analysis TEXT"));
+    q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS ocr_history (version INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "book_id TEXT NOT NULL,page INTEGER NOT NULL,stamp TEXT NOT NULL,created INTEGER NOT NULL,"
+        "kind TEXT NOT NULL,body TEXT NOT NULL,geometry BLOB,analysis TEXT)"));
+    q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS ocr_versions ON ocr_history(book_id,stamp,page,version)"));
+    q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS ocr_queue (book_id TEXT PRIMARY KEY, job TEXT NOT NULL)"));
     if (!q.exec(QStringLiteral("CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(book_id UNINDEXED, chapter UNINDEXED, "
                                "page UNINDEXED, text, tokenize='trigram')"))) {
         // SQLite packages without FTS5 can still use the literal LIKE search.
@@ -275,11 +284,11 @@ bool migrateLegacyBooks(QSqlDatabase &db, QString *error)
     };
     QFile f(LibraryStore::libraryFile());
     if (!f.open(QIODevice::ReadOnly))
-        return fail(QStringLiteral("无法打开旧书库 library.json，请检查文件权限后按 F5 重试。"));
+        return fail(uiTr("无法打开旧书库 library.json，请检查文件权限后按 F5 重试。"));
     const auto doc = QJsonDocument::fromJson(f.readAll());
     const auto books = doc.object().value(QStringLiteral("books"));
     if (!books.isArray())
-        return fail(QStringLiteral("旧书库 library.json 缺少有效的图书列表。请修复文件后按 F5 重试。"));
+        return fail(uiTr("旧书库 library.json 缺少有效的图书列表。请修复文件后按 F5 重试。"));
     std::set<QString> ids;
     int number = 0;
     const auto entries = books.toArray();
@@ -288,7 +297,7 @@ bool migrateLegacyBooks(QSqlDatabase &db, QString *error)
         const auto object = entry.toObject();
         const auto fields = object.toVariantMap();
         const auto book = BookRecord::fromJson(fields);
-        const auto invalid = QStringLiteral("旧书库 library.json 第 %1 条记录不完整或重复。请修复文件后按 F5 重试。").arg(number);
+        const auto invalid = uiTr("旧书库 library.json 第 %1 条记录不完整或重复。请修复文件后按 F5 重试。").arg(number);
         if (book.id.trimmed().isEmpty() || book.fileName.trimmed().isEmpty() || !ids.insert(book.id).second)
             return fail(invalid);
         for (const auto &key : {QStringLiteral("bookmarks"), QStringLiteral("annotations")}) {
@@ -306,7 +315,7 @@ bool migrateLegacyBooks(QSqlDatabase &db, QString *error)
         if (!writeFullRecord(db, book) || !updateOrganization(db, book.id, fields)
             || (!margin.isEmpty() && !LibraryStore::saveMarginNote(book.id, margin))
             || (!settings.isEmpty() && !LibraryStore::saveBookSettings(book.id, jsonString(settings))))
-            return fail(QStringLiteral("旧书库第 %1 条记录写入失败，迁移已撤销。请检查文件和可用空间后按 F5 重试。").arg(number));
+            return fail(uiTr("旧书库第 %1 条记录写入失败，迁移已撤销。请检查文件和可用空间后按 F5 重试。").arg(number));
     }
     return true;
 }
@@ -737,7 +746,7 @@ bool LibraryStore::removeBooks(const QStringList &ids)
     const QStringList tables = {QStringLiteral("book_authors"), QStringLiteral("book_collections"),
         QStringLiteral("book_tags"), QStringLiteral("bookmarks"), QStringLiteral("annotations"), QStringLiteral("removed_pdf_notes"),
         QStringLiteral("reading_progress"), QStringLiteral("reading_sessions"), QStringLiteral("book_settings"),
-        QStringLiteral("margin_notes"), QStringLiteral("citation_meta"), QStringLiteral("ocr_pages"), QStringLiteral("search_index"), QStringLiteral("search_state")};
+        QStringLiteral("margin_notes"), QStringLiteral("citation_meta"), QStringLiteral("ocr_pages"), QStringLiteral("ocr_history"), QStringLiteral("ocr_queue"), QStringLiteral("search_index"), QStringLiteral("search_state")};
     return transaction(db, [&] {
         for (const auto &id : ids) {
             if (!execute(db, QStringLiteral("DELETE FROM books WHERE id=?"), {id}, true))
@@ -1222,7 +1231,7 @@ bool LibraryStore::hasOcrPage(const QString &id, const QString &stamp, int page,
     if (id.isEmpty() || stamp.isEmpty() || page < 0) return false;
     QSqlQuery query(openDb());
     query.prepare(QStringLiteral("SELECT 1 FROM ocr_pages WHERE book_id=? AND page=? AND stamp=?")
-                  + (withText ? QStringLiteral(" AND length(body)>0") : QString()));
+                  + (withText ? QStringLiteral(" AND length(trim(body,char(9)||char(10)||char(13)||char(32)))>0") : QString()));
     query.addBindValue(id);
     query.addBindValue(page);
     query.addBindValue(stamp);
@@ -1235,21 +1244,25 @@ QSet<int> LibraryStore::ocrPages(const QString &id, const QString &stamp, bool w
     if (stamp.isEmpty() || id.isEmpty()) return pages;
     QSqlQuery query(openDb());
     query.prepare(QStringLiteral("SELECT page FROM ocr_pages WHERE book_id=? AND stamp=?")
-                  + (withText ? QStringLiteral(" AND length(body)>0") : QString()));
+                  + (withText ? QStringLiteral(" AND length(trim(body,char(9)||char(10)||char(13)||char(32)))>0") : QString()));
     query.addBindValue(id);
     query.addBindValue(stamp);
     if (query.exec()) while (query.next()) pages.insert(query.value(0).toInt());
     return pages;
 }
 
-WordLayer LibraryStore::ocrLayer(const QString &id, const QString &stamp, int page)
+static WordLayer readSnapshot(const QSqlQuery &query)
 {
-    QSqlQuery query(openDb());
-    query.prepare(QStringLiteral("SELECT body,geometry FROM ocr_pages WHERE book_id=? AND page=? AND stamp=?"));
-    query.addBindValue(id); query.addBindValue(page); query.addBindValue(stamp);
-    if (!query.exec() || !query.next()) return {};
     WordLayer layer;
     layer.text = query.value(0).toString();
+    const auto metadata = query.value(2).toString();
+    if (metadata.size() <= 512*1024) {
+        const auto map = jsonMap(metadata);
+        layer.rotation = map.value(QStringLiteral("rotation")).toInt();
+        layer.corrected = map.value(QStringLiteral("corrected")).toBool();
+        layer.uncertain = map.value(QStringLiteral("uncertain")).toList();
+        layer.blocks = map.value(QStringLiteral("blocks")).toList();
+    }
     const auto bytes = query.value(1).toByteArray();
     if (bytes.size() > (16 << 20) || layer.text.size() > 4000000) return {};
     QDataStream data(bytes);
@@ -1267,7 +1280,42 @@ WordLayer LibraryStore::ocrLayer(const QString &id, const QString &stamp, int pa
     return layer;
 }
 
-bool LibraryStore::storeOcr(const QString &id, const QString &stamp, int page, const WordLayer &layer)
+WordLayer LibraryStore::ocrLayer(const QString &id, const QString &stamp, int page)
+{
+    QSqlQuery query(openDb());
+    query.prepare(QStringLiteral("SELECT body,geometry,analysis FROM ocr_pages WHERE book_id=? AND page=? AND stamp=?"));
+    query.addBindValue(id); query.addBindValue(page); query.addBindValue(stamp);
+    if (!query.exec() || !query.next()) return {};
+    return readSnapshot(query);
+}
+
+QVariantList LibraryStore::ocrHistory(const QString &id, const QString &stamp, int page)
+{
+    QSqlQuery q(openDb());
+    q.prepare(QStringLiteral("SELECT version,kind,created,length(body) FROM ocr_history "
+                             "WHERE book_id=? AND stamp=? AND page=? ORDER BY version DESC LIMIT 100"));
+    q.addBindValue(id); q.addBindValue(stamp); q.addBindValue(page);
+    QVariantList rows;
+    if (q.exec()) while (q.next()) {
+        rows.append(QVariantMap{{QStringLiteral("version"), q.value(0)}, {QStringLiteral("kind"), q.value(1)},
+            {QStringLiteral("time"), QDateTime::fromMSecsSinceEpoch(q.value(2).toLongLong()).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))},
+            {QStringLiteral("size"),q.value(3)}});
+    }
+    return rows;
+}
+
+WordLayer LibraryStore::previousOcr(const QString &id,const QString &stamp,int page,qint64 version)
+{
+    QSqlQuery q(openDb());
+    q.prepare(QStringLiteral("SELECT body,geometry,analysis FROM ocr_history WHERE book_id=? AND stamp=? "
+        "AND page=? AND version=?"));
+    q.addBindValue(id); q.addBindValue(stamp); q.addBindValue(page); q.addBindValue(version);
+    if (!q.exec() || !q.next()) return {};
+    return readSnapshot(q);
+}
+
+bool LibraryStore::storeOcr(const QString &id, const QString &stamp, int page, const WordLayer &layer,
+                            const QString &expected, bool preserveExisting, bool protectCorrections)
 {
     if (id.isEmpty() || stamp.isEmpty() || page < 0 || layer.text.size() > 4000000 || layer.spans.size() > 400000)
         return false;
@@ -1275,12 +1323,43 @@ bool LibraryStore::storeOcr(const QString &id, const QString &stamp, int page, c
     QDataStream data(&geometry, QIODevice::WriteOnly);
     data.setVersion(QDataStream::Qt_6_8);
     data.setFloatingPointPrecision(QDataStream::SinglePrecision);
+    if (layer.rotation != 0 && layer.rotation != 90 && layer.rotation != 180 && layer.rotation != 270) return false;
+    int lastEnd = 0;
     for (const auto &span : layer.spans) {
+        if (span.start < lastEnd || span.end <= span.start || span.end > layer.text.size() ||
+            !(span.box.left() >= 0 && span.box.top() >= 0 && span.box.width() > 0 && span.box.height() > 0 &&
+              span.box.right() <= 1.001 && span.box.bottom() <= 1.001)) return false;
+        lastEnd = span.end;
         data << qint32(span.start) << qint32(span.end) << float(span.box.x()) << float(span.box.y())
              << float(span.box.width()) << float(span.box.height()) << span.vertical;
     }
     auto db = openDb();
     return transaction(db, [&] {
+        const auto metadata = jsonString({{QStringLiteral("blocks"), layer.blocks},
+            {QStringLiteral("rotation"), layer.rotation}, {QStringLiteral("corrected"), layer.corrected},
+            {QStringLiteral("uncertain"),layer.uncertain}});
+        QSqlQuery current(db);
+        current.prepare(QStringLiteral("SELECT body,geometry,analysis FROM ocr_pages WHERE book_id=? AND page=? AND stamp=?"));
+        current.addBindValue(id); current.addBindValue(page); current.addBindValue(stamp);
+        if (!current.exec()) return false;
+        const bool present = current.next();
+        const auto old = present ? current.value(0).toString() : QString();
+        if (preserveExisting && !old.trimmed().isEmpty()) return true;
+        const bool edited = present && jsonMap(current.value(2).toString()).value(QStringLiteral("corrected")).toBool();
+        const auto archive = [&](const QString &kind,const QString &body,const QVariant &geo,const QVariant &info) {
+            return execute(db,QStringLiteral("INSERT INTO ocr_history(book_id,page,stamp,created,kind,body,geometry,analysis)"
+                " VALUES(?,?,?,?,?,?,?,?)"),{id,page,stamp,QDateTime::currentMSecsSinceEpoch(),kind,body,geo,info});
+        };
+        // A successful rescan is a candidate, never an implicit rejection of an edit.
+        if (protectCorrections && edited) {
+            if (layer.text.trimmed().isEmpty()) return true;
+            return archive(QStringLiteral("candidate"),layer.text,geometry,metadata);
+        }
+        if (!expected.isNull() && (!present || old != expected)) return false;
+        if (!old.trimmed().isEmpty() && (old != layer.text || edited != layer.corrected) &&
+            !archive(edited ? QStringLiteral("edit") : QStringLiteral("model"), old, current.value(1),current.value(2)))
+            return false;
+        current.finish();
         if (!execute(db, QStringLiteral("DELETE FROM search_index WHERE rowid IN "
                                   "(SELECT search_row FROM ocr_pages WHERE book_id=? AND page=? AND search_row IS NOT NULL)"
                                   " AND book_id=? AND page=-1"), {id, page, id})) return false;
@@ -1294,25 +1373,53 @@ bool LibraryStore::storeOcr(const QString &id, const QString &stamp, int page, c
             if (!insert.exec()) return false;
             row = insert.lastInsertId();
         }
-        return execute(db, QStringLiteral("INSERT OR REPLACE INTO ocr_pages(book_id,page,stamp,body,geometry,search_row) "
-                                         "SELECT id,?,?,?,?,? FROM books WHERE id=?"), {page, stamp, layer.text, geometry, row, id}, true);
+        return execute(db, QStringLiteral("INSERT OR REPLACE INTO ocr_pages(book_id,page,stamp,body,geometry,search_row,analysis) "
+                                         "SELECT id,?,?,?,?,?,? FROM books WHERE id=?"), {page, stamp, layer.text, geometry, row, metadata, id}, true);
     });
+}
+
+QVariantList LibraryStore::pendingOcr()
+{
+    QSqlQuery q(openDb());
+    QVariantList jobs;
+    if (q.exec(QStringLiteral("SELECT book_id,job FROM ocr_queue ORDER BY rowid"))) {
+        while (q.next()) {
+            auto data = jsonMap(q.value(1).toString());
+            data.insert(QStringLiteral("id"), q.value(0).toString());
+            jobs.append(data);
+        }
+    }
+    return jobs;
+}
+
+bool LibraryStore::setPendingOcr(const QString &id, const QVariantMap &job)
+{
+    auto db = openDb();
+    if (id.isEmpty()) return false;
+    if (job.isEmpty()) return execute(db, QStringLiteral("DELETE FROM ocr_queue WHERE book_id=?"), {id});
+    return execute(db, QStringLiteral("INSERT INTO ocr_queue(book_id,job) VALUES(?,?) "
+        "ON CONFLICT(book_id) DO UPDATE SET job=excluded.job"), {id, jsonString(job)});
 }
 
 bool LibraryStore::retagOcrAfterReview(const QString &id, const QString &before, const QString &after)
 {
     if (before.isEmpty() || after.isEmpty() || id.isEmpty()) return false;
     auto db = openDb();
-    return execute(db, QStringLiteral("UPDATE ocr_pages SET stamp=? WHERE book_id=? AND stamp=?"), {after, id, before});
+    return transaction(db,[&] {
+        return execute(db,QStringLiteral("UPDATE ocr_history SET stamp=? WHERE book_id=? AND stamp=?"),{after,id,before})
+            && execute(db,QStringLiteral("UPDATE ocr_pages SET stamp=? WHERE book_id=? AND stamp=?"),{after,id,before});
+    });
 }
 
 bool LibraryStore::clearOcr(const QString &id, const QString &keep)
 {
     auto db = openDb();
     return transaction(db, [&] {
-        if (id.isEmpty()) return execute(db, QStringLiteral("DELETE FROM search_index WHERE page=-1"), {})
+        if (id.isEmpty()) return execute(db, QStringLiteral("DELETE FROM ocr_history"), {})
+            && execute(db, QStringLiteral("DELETE FROM search_index WHERE page=-1"), {})
             && execute(db, QStringLiteral("DELETE FROM ocr_pages"), {});
-        if (keep.isEmpty()) return execute(db, QStringLiteral("DELETE FROM search_index WHERE page=-1 AND book_id=?"), {id})
+        if (keep.isEmpty()) return execute(db,QStringLiteral("DELETE FROM ocr_history WHERE book_id=?"),{id})
+            && execute(db, QStringLiteral("DELETE FROM search_index WHERE page=-1 AND book_id=?"), {id})
             && execute(db, QStringLiteral("DELETE FROM ocr_pages WHERE book_id=?"), {id});
         return execute(db, QStringLiteral("DELETE FROM search_index WHERE rowid IN "
                                          "(SELECT search_row FROM ocr_pages WHERE book_id=? AND stamp<>? AND search_row IS NOT NULL)"
@@ -1324,7 +1431,7 @@ bool LibraryStore::clearOcr(const QString &id, const QString &keep)
 QVariantMap LibraryStore::ocrStats()
 {
     QSqlQuery q(openDb());
-    if (!q.exec(QStringLiteral("SELECT COUNT(*),SUM(length(geometry)+length(CAST(body as blob))) "
+    if (!q.exec(QStringLiteral("SELECT COUNT(*),SUM(length(geometry)+length(CAST(body as blob))+ifnull(length(analysis),0)) "
                                "FROM ocr_pages WHERE length(body)>0")) || !q.next()) return {};
     return {{QStringLiteral("pages"), q.value(0).toInt()}, {QStringLiteral("bytes"), q.value(1).toLongLong()}};
 }
@@ -1634,14 +1741,14 @@ bool LibraryStore::backupTo(const QString &zipPath, QString *error)
     QTemporaryDir tmp(cacheDir() + QStringLiteral("/snapshot-XXXXXX"));
     if (!db.isOpen() || !tmp.isValid()) {
         if (error)
-            *error = QStringLiteral("数据库未打开或无法创建快照目录");
+            *error = uiTr("数据库未打开或无法创建快照目录");
         return false;
     }
     const QString snapshot = tmp.filePath(QStringLiteral("library.sqlite"));
     QSqlQuery q(db);
     if (!q.exec(QStringLiteral("VACUUM INTO '%1'").arg(sqlEscape(snapshot)))) {
         if (error)
-            *error = QStringLiteral("数据库快照失败：") + q.lastError().text();
+            *error = uiTr("数据库快照失败：") + q.lastError().text();
         return false;
     }
     if (!backup::recordMissingFiles(snapshot, booksDir(), error))
@@ -1651,7 +1758,7 @@ bool LibraryStore::backupTo(const QString &zipPath, QString *error)
     for (const QString &dir : {coversDir(), booksDir(), fontsDir()}) {
         if (QFileInfo(dir).isSymLink() || !QFileInfo(dir).isReadable()) {
             if (error)
-                *error = QStringLiteral("不能备份链接目录或不可读的目录：%1").arg(dir);
+                *error = uiTr("不能备份链接目录或不可读的目录：%1").arg(dir);
             return false;
         }
         QDirIterator it(dir, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
@@ -1673,11 +1780,11 @@ bool LibraryStore::restoreFrom(const QString &zipPath, QString *error)
     const QDir base(dataDir());
     QLockFile lock(base.filePath(QStringLiteral(".restore.lock")));
     if (!lock.tryLock())
-        return fail(QStringLiteral("其他窗口正在恢复书库，请稍后重试"));
+        return fail(uiTr("其他窗口正在恢复书库，请稍后重试"));
     QTemporaryDir incoming(base.filePath(QStringLiteral(".restore-XXXXXX")));
     QTemporaryDir previous(base.filePath(QStringLiteral(".previous-XXXXXX")));
     if (!incoming.isValid() || !previous.isValid())
-        return fail(QStringLiteral("无法创建恢复所需的临时目录"));
+        return fail(uiTr("无法创建恢复所需的临时目录"));
     if (!backup::extractAndValidate(zipPath, incoming.path(), error))
         return false;
 
@@ -1698,7 +1805,7 @@ bool LibraryStore::restoreFrom(const QString &zipPath, QString *error)
         QSqlQuery q(db);
         if (!q.exec(QStringLiteral("PRAGMA journal_mode=DELETE")) || !q.next()
             || q.value(0).toString().compare(QStringLiteral("delete"), Qt::CaseInsensitive) != 0)
-            return fail(QStringLiteral("书库正在使用，请关闭其他阅读窗口后再恢复"));
+            return fail(uiTr("书库正在使用，请关闭其他阅读窗口后再恢复"));
     }
     disconnect();
     QStringList movedOut;
@@ -1712,10 +1819,10 @@ bool LibraryStore::restoreFrom(const QString &zipPath, QString *error)
             complete &= QDir().rename(previous.filePath(*it), base.filePath(*it));
         if (!complete) {
             previous.setAutoRemove(false);
-            return fail(QStringLiteral("恢复中断，原始文件保留在 %1，恢复前备份保留在 backups 目录").arg(previous.path()));
+            return fail(uiTr("恢复中断，原始文件保留在 %1，恢复前备份保留在 backups 目录").arg(previous.path()));
         }
         openDb();
-        return fail(QStringLiteral("无法替换书库，已回退到恢复前的状态。请检查文件占用和目录权限"));
+        return fail(uiTr("无法替换书库，已回退到恢复前的状态。请检查文件占用和目录权限"));
     };
     const QStringList items = {QStringLiteral("books"), QStringLiteral("covers"), QStringLiteral("fonts"),
         QStringLiteral("library.sqlite-wal"), QStringLiteral("library.sqlite-shm"), QStringLiteral("library.sqlite-journal"),
@@ -1745,7 +1852,7 @@ bool LibraryStore::exportJson(const QString &path, QString *error)
     bool existed = false;
     if (!loadRecords(records, existed)) {
         if (error)
-            *error = QStringLiteral("读取书库失败");
+            *error = uiTr("读取书库失败");
         return false;
     }
     QVariantList books;
@@ -1764,13 +1871,13 @@ bool LibraryStore::exportJson(const QString &path, QString *error)
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) {
         if (error)
-            *error = QStringLiteral("无法写入导出文件");
+            *error = uiTr("无法写入导出文件");
         return false;
     }
     const QByteArray bytes = QJsonDocument::fromVariant(root).toJson(QJsonDocument::Indented);
     const bool saved = f.write(bytes) == bytes.size() && f.commit();
     if (!saved && error)
-        *error = QStringLiteral("写入导出文件失败");
+        *error = uiTr("写入导出文件失败");
     return saved;
 }
 

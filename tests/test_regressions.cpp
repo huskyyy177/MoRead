@@ -823,7 +823,12 @@ private slots:
         QVERIFY(backup::write(cbz, {{QStringLiteral("1.png"), good}, {QStringLiteral("10.png"), good},
                                     {QStringLiteral("2.jpg"), bad}, {QStringLiteral("._1.png"), bad}}, &err));
         const auto book = BookLoader::load(cbz);
-        QVERIFY(book.comicArchive && book.resources.isEmpty());
+#ifdef MOREAD_READER_SANDBOX
+        QVERIFY(book.isolated && !book.comicArchive && book.imagePage && book.previewPage);
+#else
+        QVERIFY(book.comicArchive);
+#endif
+        QVERIFY(book.resources.isEmpty());
         QCOMPARE(book.comicPages, QStringList({QStringLiteral("1.png"), QStringLiteral("2.jpg"), QStringLiteral("10.png")}));
         LibraryModel lib;
         const auto id = lib.importFiles({cbz}).value(QStringLiteral("firstId")).toString();

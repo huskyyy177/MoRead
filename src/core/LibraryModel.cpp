@@ -1,4 +1,6 @@
+#include "core/UiText.h"
 #include "LibraryModel.h"
+#include "CitationLookup.h"
 #include "OcrService.h"
 #include "CatalogClient.h"
 #include "LocalExtensions.h"
@@ -20,7 +22,8 @@
 #include <QJsonDocument>
 #include <QProcess>
 #include <QPdfDocument>
-#include <QPdfSelection>
+#include "PdfReadSession.h"
+#include "ReadChannel.h"
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSaveFile>
@@ -59,11 +62,11 @@ bool isSupportedFileName(const QString &name)
 QString formatReadingDuration(qint64 seconds)
 {
     if (seconds < 60)
-        return QStringLiteral("%1 秒").arg(seconds);
+        return uiTr("%1 秒").arg(seconds);
     const qint64 minutes = seconds / 60;
     if (minutes < 60)
-        return QStringLiteral("%1 分钟").arg(minutes);
-    return QStringLiteral("%1 小时 %2 分").arg(minutes / 60).arg(minutes % 60);
+        return uiTr("%1 分钟").arg(minutes);
+    return uiTr("%1 小时 %2 分").arg(minutes / 60).arg(minutes % 60);
 }
 
 QString coverUrlFor(const BookRecord &record)
@@ -104,9 +107,11 @@ LibraryModel::LibraryModel(QObject *parent)
     m_catalog = new CatalogClient(this);
     m_extensions = new LocalExtensions(this);
     m_updates = new UpdateChecker(this);
+    m_citations = new CitationLookup(this);
     QSettings settings;
     m_sortMode = settings.value(QStringLiteral("library/sort"), QStringLiteral("recent")).toString();
     initialize();
+    if (m_loadError.isEmpty()) m_ocr->restoreQueue();
 }
 
 LibraryModel::~LibraryModel()
@@ -134,7 +139,7 @@ void LibraryModel::initialize()
     if (!ok) {
         m_records.clear();
         if (m_loadError.isEmpty())
-            m_loadError = QStringLiteral("无法读取书库。请检查数据目录权限和数据库后按 F5 重试。");
+            m_loadError = uiTr("无法读取书库。请检查数据目录权限和数据库后按 F5 重试。");
         return;
     }
     // Build the book-wide FTS index for books that do not have one yet.
@@ -159,7 +164,7 @@ bool LibraryModel::indexBookText(const BookRecord &record, const BookData *impor
     const QFileInfo file(path);
     if (!file.isFile())
         return false;
-    const int version = record.format == QStringLiteral("txt") ? 3 : 2;
+    const int version = record.format == QStringLiteral("txt") ? 3 : record.format == QStringLiteral("pdf") ? 4 : 2;
     const QString stamp = QStringLiteral("%1:%2:%3").arg(version).arg(file.size()).arg(file.lastModified().toMSecsSinceEpoch());
     if (!imported && !force && LibraryStore::searchIndexCurrent(id, stamp))
         return false;
@@ -174,12 +179,13 @@ bool LibraryModel::indexBookText(const BookRecord &record, const BookData *impor
                 book = &loaded;
             }
             if (pdf) {
-                QPdfDocument doc;
+                PdfReadSession doc;
                 const auto result = doc.load(path);
-                if (result != QPdfDocument::Error::None && result != QPdfDocument::Error::IncorrectPassword)
+                if (result != QPdfDocument::Error::None && result != QPdfDocument::Error::IncorrectPassword &&
+                    result != QPdfDocument::Error::UnsupportedSecurityScheme && result != QPdfDocument::Error::InvalidFileFormat)
                     return false;
                 // Do not persist the text of password-protected documents.
-                const int count = result == QPdfDocument::Error::None ? doc.pageCount() : 0;
+                const int count = result == QPdfDocument::Error::None && doc.indexable() ? doc.pageCount() : 0;
                 return !token.stop_requested() && LibraryStore::rebuildSearchStream(id, count,
                     [&](int page, int &, QString &body) {
                         if (token.stop_requested()) return false;
@@ -395,7 +401,7 @@ QVariant LibraryModel::data(const QModelIndex &index, int role) const
     case TitleRole:
         return r.title;
     case AuthorRole:
-        return r.author;
+        return (r.author == u"佚名" || r.author == u"未知作者") ? translatedLabel(r.author) : r.author;
     case FormatRole:
         return r.format;
     case FormatLabelRole:
@@ -422,10 +428,10 @@ QVariant LibraryModel::data(const QModelIndex &index, int role) const
         return r.addedAt;
     case LastReadTextRole: {
         if (r.progress >= 1.0)
-            return QStringLiteral("已读完");
+            return uiTr("已读完");
         if (r.lastOpenedAt > 0)
-            return QStringLiteral("阅读中");
-        return QStringLiteral("尚未阅读");
+            return uiTr("阅读中");
+        return uiTr("尚未阅读");
     }
     case MissingRole:
         return r.missing;
@@ -483,7 +489,8 @@ QString LibraryModel::storageText() const
     qint64 total = 0;
     for (const BookRecord &r : m_records)
         total += r.fileSize;
-    return QStringLiteral("共 %1 本 · %2").arg(m_records.size()).arg(formatBytes(total));
+    if (m_records.size() == 1) return uiTr("共 1 本 · %1").arg(formatBytes(total));
+    return uiTr("共 %1 本 · %2").arg(m_records.size()).arg(formatBytes(total));
 }
 
 QString LibraryModel::readingStatsText() const
@@ -492,7 +499,7 @@ QString LibraryModel::readingStatsText() const
     const qint64 today = LibraryStore::todayReadingSeconds();
     if (total <= 0)
         return {};
-    return QStringLiteral("累计阅读 %1 · 今日 %2").arg(formatReadingDuration(total), formatReadingDuration(today));
+    return uiTr("累计阅读 %1 · 今日 %2").arg(formatReadingDuration(total), formatReadingDuration(today));
 }
 
 QStringList LibraryModel::customCollections() const
@@ -533,7 +540,7 @@ QVariantMap LibraryModel::heroBook() const
     QVariantMap m;
     m.insert(QStringLiteral("id"), r.id);
     m.insert(QStringLiteral("title"), r.title);
-    m.insert(QStringLiteral("author"), r.author);
+    m.insert(QStringLiteral("author"), (r.author == u"佚名" || r.author == u"未知作者") ? translatedLabel(r.author) : r.author);
     m.insert(QStringLiteral("formatLabel"), r.formatLabel);
     m.insert(QStringLiteral("description"), r.description);
     m.insert(QStringLiteral("coverUrl"), coverUrlFor(r));
@@ -547,25 +554,25 @@ QVariantMap LibraryModel::heroBook() const
         const qint64 secs = dt.secsTo(now);
         QString when;
         if (secs < 60)
-            when = QStringLiteral("刚刚");
+            when = uiTr("刚刚");
         else if (secs < 3600)
-            when = QStringLiteral("%1 分钟前").arg(secs / 60);
+            when = uiTr("%1 分钟前").arg(secs / 60);
         else if (dt.date() == now.date())
-            when = QStringLiteral("今天 %1").arg(dt.toString(QStringLiteral("HH:mm")));
+            when = uiTr("今天 %1").arg(dt.toString(QStringLiteral("HH:mm")));
         else if (dt.date() == now.date().addDays(-1))
-            when = QStringLiteral("昨天 %1").arg(dt.toString(QStringLiteral("HH:mm")));
+            when = uiTr("昨天 %1").arg(dt.toString(QStringLiteral("HH:mm")));
         else
-            when = dt.toString(QStringLiteral("M 月 d 日"));
-        const QString tail = r.progress >= 1.0 ? QStringLiteral("已读完")
-                           : r.progress <= 0.0 ? QStringLiteral("从首页继续")
-                                               : QStringLiteral("读至 %1%").arg(readingPercent(r.progress));
+            when = dt.toString(uiTr("M 月 d 日"));
+        const QString tail = r.progress >= 1.0 ? uiTr("已读完")
+                           : r.progress <= 0.0 ? uiTr("从首页继续")
+                                               : uiTr("读至 %1%").arg(readingPercent(r.progress));
         m.insert(QStringLiteral("statusLine"), QStringLiteral("%1 · %2").arg(tail, when));
     } else {
-        m.insert(QStringLiteral("statusLine"), QStringLiteral("新书 · 尚未开始阅读"));
+        m.insert(QStringLiteral("statusLine"), uiTr("新书 · 尚未开始阅读"));
     }
     QString summary = r.description;
     if (summary.isEmpty())
-        summary = QStringLiteral("在安静的午后翻开一本书，把时间交给文字。");
+        summary = uiTr("在安静的午后翻开一本书，把时间交给文字。");
     m.insert(QStringLiteral("summary"), summary);
     return m;
 }
@@ -620,7 +627,7 @@ void LibraryModel::setSortMode(const QString &value)
 bool LibraryModel::checkWrite(bool success)
 {
     if (!success)
-        emit errorOccurred(QStringLiteral("书库写入失败，请检查可用空间、文件权限或刷新书架后重试"));
+        emit errorOccurred(uiTr("书库写入失败，请检查可用空间、文件权限或刷新书架后重试"));
     return success;
 }
 
@@ -638,7 +645,7 @@ void LibraryModel::refresh()
     QString error;
     if (!LibraryStore::loadRecords(records, existed, &error)) {
         if (error.isEmpty())
-            error = QStringLiteral("刷新书库失败，已保留当前书架。请检查数据目录权限后按 F5 重试。");
+            error = uiTr("刷新书库失败，已保留当前书架。请检查数据目录权限后按 F5 重试。");
         if (m_records.isEmpty() && m_loadError != error) {
             m_loadError = error;
             emit loadErrorChanged();
@@ -787,14 +794,14 @@ bool LibraryModel::prepareImport(PendingImport &pending, const QList<BookRecord>
     auto &book = pending.book;
     const QFileInfo source(sourcePath);
     if (!source.isFile() || source.size() <= 0 || source.size() > 2LL * 1024 * 1024 * 1024) {
-        pending.error = QStringLiteral("文件不存在、为空或超过 2 GB：%1").arg(displayName);
+        pending.error = uiTr("文件不存在、为空或超过 2 GB：%1").arg(displayName);
         return false;
     }
     int recover = recoveryIndex;
     if (recover >= 0) {
         const auto &r = records.at(recover);
         if (r.fileSize > 0 && r.fileSize != source.size()) {
-            pending.error = QStringLiteral("所选文件与原书不一致，已保留原来的阅读记录");
+            pending.error = uiTr("所选文件与原书不一致，已保留原来的阅读记录");
             return false;
         }
     } else if (checkDuplicate) {
@@ -810,7 +817,7 @@ bool LibraryModel::prepareImport(PendingImport &pending, const QList<BookRecord>
             if (!filesHaveSameContents(sourcePath, bookFilePath(r)))
                 continue;
             pending.existing = r.id;
-            pending.error = QStringLiteral("《%1》已在书架中").arg(r.title);
+            pending.error = uiTr("《%1》已在书架中").arg(r.title);
             return false;
         }
     }
@@ -834,7 +841,7 @@ bool LibraryModel::prepareImport(PendingImport &pending, const QList<BookRecord>
         } else {
             targetPath = copyPath();
             if (!(book.copyForLibrary ? book.copyForLibrary(targetPath) : QFile::copy(sourcePath, targetPath))) {
-                pending.error = QStringLiteral("无法复制文件到书架目录");
+                pending.error = uiTr("无法复制文件到书架目录");
                 return false;
             }
             pending.ownedFile = targetPath;
@@ -855,12 +862,13 @@ bool LibraryModel::prepareImport(PendingImport &pending, const QList<BookRecord>
         const auto &prior = records.at(recover);
         if (formatName(book.format).toLower() != prior.format
             || (prior.wordCount > 0 && book.wordCount != prior.wordCount)) {
-            pending.error = QStringLiteral("格式或字数与原书不一致，已保留原来的阅读记录");
+            pending.error = uiTr("格式或字数与原书不一致，已保留原来的阅读记录");
             return false;
         }
     }
     if (!linkOnly && !copyFromResource && !LocalAssets::save(book, targetPath, &pending.error))
         return false;
+    pending.book.publication.reset();
     pending.book.comicArchive.clear(); // close the worker-owned mapping on its own thread
     pending.book.imagePage = {};
     pending.book.previewPage = {};
@@ -901,7 +909,7 @@ bool LibraryModel::prepareImport(PendingImport &pending, const QList<BookRecord>
 
     pending.ownedCover = LibraryStore::coversDir() + QLatin1Char('/') + rec.coverName;
     if (!makeCover(rec, book.cover, book.isPdf ? targetPath : QString(), false)) {
-        pending.error = QStringLiteral("无法生成封面");
+        pending.error = uiTr("无法生成封面");
         return false;
     }
     return true;
@@ -916,8 +924,8 @@ bool LibraryModel::commitImport(PendingImport &pending)
         if (chapter >= 0 && !excerpt.isEmpty()) {
             QString body;
             if (pending.book.isPdf) {
-                QPdfDocument document;
-                if (document.load(bookFilePath(rec)) == QPdfDocument::Error::None && chapter < document.pageCount())
+                PdfReadSession document;
+                if (document.load(bookFilePath(rec)) == QPdfDocument::Error::None && document.indexable() && chapter < document.pageCount())
                     body = document.getAllText(chapter).text();
             } else if (pending.book.wordPage && chapter < pending.book.comicPages.size()) {
                 body = pending.book.wordPage(chapter).text;
@@ -927,12 +935,12 @@ bool LibraryModel::commitImport(PendingImport &pending)
                 if (part.separateTitle) body.prepend(part.title + QLatin1Char('\n'));
             }
             if (!collapseWhitespace(body).startsWith(excerpt)) {
-                pending.error = QStringLiteral("正文与原有书库索引不符，未将阅读记录关联到这个文件");
+                pending.error = uiTr("正文与原有书库索引不符，未将阅读记录关联到这个文件");
                 return false;
             }
         }
         if (index < 0 || !LibraryStore::saveFileLocation(rec)) {
-            pending.error = QStringLiteral("无法在书库中更新图书路径");
+            pending.error = uiTr("无法在书库中更新图书路径");
             return false;
         }
         auto &old = m_records[index];
@@ -943,7 +951,7 @@ bool LibraryModel::commitImport(PendingImport &pending)
         old.fileSize = rec.fileSize;
     } else {
         if (!LibraryStore::saveRecords({rec})) {
-            pending.error = QStringLiteral("无法保存图书到书库");
+            pending.error = uiTr("无法保存图书到书库");
             return false;
         }
         m_records.append(rec);
@@ -1002,7 +1010,7 @@ QVariantMap LibraryModel::importNow(const QVariantList &sources, bool linkOnly)
                 {QStringLiteral("firstError"), m_loadError}};
     if (m_busy)
         return {{QStringLiteral("added"), 0}, {QStringLiteral("failed"), 1},
-                {QStringLiteral("firstError"), QStringLiteral("正在导入其他文件")}};
+                {QStringLiteral("firstError"), uiTr("正在导入其他文件")}};
     setBusy(true);
     ImportBatch batch;
     batch.linked = linkOnly;
@@ -1053,7 +1061,7 @@ bool LibraryModel::startImport(const QVariantList &sources, bool linkOnly, bool 
     batch->openFirst = openFirst;
     m_stopImport = std::stop_source{};
     const auto token = m_stopImport.get_token();
-    m_importStatus = QStringLiteral("正在查找图书…");
+    m_importStatus = uiTr("正在查找图书…");
     setBusy(true);
     emit importProgressChanged();
     m_tasks.submit(ReadingTasks::Import, [this, paths, batch, token] {
@@ -1075,7 +1083,7 @@ void LibraryModel::importNext(const std::shared_ptr<ImportBatch> &batch)
         return;
     }
     const QString path = batch->paths.at(batch->index);
-    m_importStatus = QStringLiteral("正在导入 %1 / %2 · %3").arg(batch->index + 1).arg(batch->paths.size())
+    m_importStatus = uiTr("正在导入 %1 / %2 · %3").arg(batch->index + 1).arg(batch->paths.size())
                                                           .arg(QFileInfo(path).fileName());
     emit importProgressChanged();
     // Exactly one file in flight. Only the GUI thread mutates the model and
@@ -1097,7 +1105,7 @@ void LibraryModel::importNext(const std::shared_ptr<ImportBatch> &batch)
 void LibraryModel::cancelImport()
 {
     if (m_busy && m_stopImport.request_stop()) {
-        m_importStatus = QStringLiteral("正在取消，已导入的图书会保留…");
+        m_importStatus = uiTr("正在取消，已导入的图书会保留…");
         emit importProgressChanged();
     }
 }
@@ -1158,26 +1166,38 @@ QVariantMap LibraryModel::reconnectAssets(const QString &id, const QUrl &folder)
     };
     const int idx = recordIndexById(id);
     if (idx < 0 || !folder.isLocalFile() || !QFileInfo(folder.toLocalFile()).isDir())
-        return failure(QStringLiteral("请选择存放原文档的本地文件夹"));
+        return failure(uiTr("请选择存放原文档的本地文件夹"));
     const auto &record = m_records.at(idx);
     const auto path = bookFilePath(record);
     const bool html = record.format == QStringLiteral("html");
     if (record.linkMode || (!html && record.format != QStringLiteral("markdown")) || !QFileInfo(path).isFile())
-        return failure(QStringLiteral("仅适用于已复制到书架的 HTML 和 Markdown 文件"));
+        return failure(uiTr("仅适用于已复制到书架的 HTML 和 Markdown 文件"));
     try {
-        const auto loaded = html ? parseHtml(path, folder.toLocalFile()) : parseMarkdownBook(path, folder.toLocalFile());
+        const auto loaded = BookLoader::load(path, {}, folder.toLocalFile());
         const auto count = loaded.localAssetFiles.size();
-        if (count < 1) return failure(QStringLiteral("未在这个文件夹中找到正文引用的图片或样式，原有资源已保留"));
+        if (count < 1) return failure(uiTr("未在这个文件夹中找到正文引用的图片或样式，原有资源已保留"));
         {
+            const auto bundle=LocalAssets::bundlePath(path);
+            qsizetype previous=0;
+#ifdef MOREAD_READER_SANDBOX
+            if (QFileInfo::exists(bundle)) {
+                ReadChannel channel;
+                const auto result=channel.start(bundle,{{QStringLiteral("cmd"),QStringLiteral("bundleCount")}});
+                previous=result.value(QStringLiteral("entries"),-1).toLongLong();
+                if (previous<0 || previous>200000) return failure(uiTr("无法在隔离进程中读取已有资源，已保留原文件。"));
+            }
+#else
             ZipArchive old;
-            if (old.open(LocalAssets::bundlePath(path)) && old.names().size() > count)
-                return failure(QStringLiteral("找到的资源比当前副本少，已保留现有资源，请选择完整的原文件夹"));
+            if (old.open(bundle)) previous=old.names().size();
+#endif
+            if (previous > count)
+                return failure(uiTr("找到的资源比当前副本少，已保留现有资源，请选择完整的原文件夹"));
         }
         QString error;
         if (!LocalAssets::save(loaded, path, &error)) return failure(error);
         indexBookText(record, &loaded, true);
         return {{QStringLiteral("ok"), true},
-                {QStringLiteral("message"), QStringLiteral("已关联 %1 个资源，重新打开图书即可查看").arg(count)}};
+                {QStringLiteral("message"), uiTr("已关联 %1 个资源，重新打开图书即可查看").arg(count)}};
     } catch (const BookLoadError &e) {
         return failure(e.message());
     }
@@ -1187,7 +1207,7 @@ QVariantMap LibraryModel::restoreMissingBook(const QString &id, const QString &p
 {
     const int idx = recordIndexById(id);
     if (idx < 0)
-        return {{QStringLiteral("ok"), false}, {QStringLiteral("message"), QStringLiteral("图书不在当前书架中")}};
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("message"), uiTr("图书不在当前书架中")}};
     const auto original = m_records.at(idx);
     QString message;
     if (!QFileInfo(bookFilePath(original)).isFile()
@@ -1196,7 +1216,7 @@ QVariantMap LibraryModel::restoreMissingBook(const QString &id, const QString &p
     refreshMissing();
     rebuildVisible();
     emit libraryChanged();
-    return {{QStringLiteral("ok"), true}, {QStringLiteral("message"), QStringLiteral("已找回图书，阅读记录和笔记已保留")}};
+    return {{QStringLiteral("ok"), true}, {QStringLiteral("message"), uiTr("已找回图书，阅读记录和笔记已保留")}};
 }
 
 bool LibraryModel::removeBook(const QString &id)
@@ -1255,7 +1275,7 @@ bool LibraryModel::toggleFavorite(const QString &id)
 {
     const int idx = recordIndexById(id);
     if (idx < 0) {
-        emit errorOccurred(QStringLiteral("找不到这本书，请刷新书架后重试"));
+        emit errorOccurred(uiTr("找不到这本书，请刷新书架后重试"));
         return false;
     }
     const bool favorite = !m_records.at(idx).favorite;
@@ -1335,17 +1355,11 @@ bool LibraryModel::setBookCoverFromFile(const QString &id, const QString &imageP
     const int idx = recordIndexById(id);
     if (idx < 0)
         return false;
-    QFile f(imagePath);
-    if (!f.open(QIODevice::ReadOnly))
-        return false;
-    const QByteArray bytes = f.readAll();
-    if (bytes.isEmpty())
-        return false;
     BookRecord &r = m_records[idx];
     const QString oldCover = r.coverName;
     const QString newCover = QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".jpg");
     const QString path = QDir(LibraryStore::coversDir()).filePath(newCover);
-    if (!CoverFactory::writeCoverFile(bytes, path) || !checkWrite(LibraryStore::saveCover(id, newCover))) {
+    if (!CoverFactory::importCover(imagePath, path) || !checkWrite(LibraryStore::saveCover(id, newCover))) {
         QFile::remove(path);
         return false;
     }
@@ -1476,7 +1490,7 @@ QVariantList LibraryModel::describeHits(const QVariantList &hits) const
         }
         m.insert(QStringLiteral("chapterTitle"), (m.value(QStringLiteral("ocr")).toBool() ? QStringLiteral("OCR · ") : QString())
             + (format == u"cbz" || format == u"cbr" || format == u"cb7" || format == QStringLiteral("pdf") || format == QStringLiteral("xps") || format == QStringLiteral("djvu")
-            ? QStringLiteral("第 %1 页") : QStringLiteral("第 %1 节")).arg(chapter + 1));
+            ? uiTr("第 %1 页") : uiTr("第 %1 节")).arg(chapter + 1));
         out.append(m);
     }
     return out;
@@ -1519,17 +1533,17 @@ QString LibraryModel::backupAuto()
                                    .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
     QString err;
     if (!LibraryStore::backupTo(path, &err)) {
-        emit errorOccurred(err.isEmpty() ? QStringLiteral("备份失败") : err);
+        emit errorOccurred(err.isEmpty() ? uiTr("备份失败") : err);
         return QString();
     }
-    emit fileCreated(QStringLiteral("书库已备份"), path);
+    emit fileCreated(uiTr("书库已备份"), path);
     return path;
 }
 
 QVariantMap LibraryModel::restoreBackup(const QString &path)
 {
     if (m_busy)
-        return {{QStringLiteral("ok"), false}, {QStringLiteral("message"), QStringLiteral("请在导入结束后恢复书库")}};
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("message"), uiTr("请在导入结束后恢复书库")}};
     QVariantMap result;
     QString err;
     stopIndexing();
@@ -1545,7 +1559,7 @@ QVariantMap LibraryModel::restoreBackup(const QString &path)
     QList<BookRecord> restored;
     m_dataVersion = LibraryStore::dataVersion();
     if (!LibraryStore::loadRecords(restored, existed))
-        return {{QStringLiteral("ok"), false}, {QStringLiteral("message"), QStringLiteral("无法重新读取恢复后的书库")}};
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("message"), uiTr("无法重新读取恢复后的书库")}};
     m_records = std::move(restored);
     if (!m_loadError.isEmpty()) {
         m_loadError.clear();
@@ -1568,7 +1582,7 @@ QVariantMap LibraryModel::restoreBackup(const QString &path)
     emit collectionsChanged();
     result.insert(QStringLiteral("ok"), true);
     emit libraryRestored();
-    result.insert(QStringLiteral("message"), QStringLiteral("已从备份恢复 %1 本书").arg(m_records.size()));
+    result.insert(QStringLiteral("message"), uiTr("已从备份恢复 %1 本书").arg(m_records.size()));
     return result;
 }
 
@@ -1578,10 +1592,10 @@ QString LibraryModel::exportJson()
         .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))));
     QString err;
     if (!LibraryStore::exportJson(path, &err)) {
-        emit errorOccurred(err.isEmpty() ? QStringLiteral("导出书库失败") : err);
+        emit errorOccurred(err.isEmpty() ? uiTr("导出书库失败") : err);
         return QString();
     }
-    emit fileCreated(QStringLiteral("书库信息已导出"), path);
+    emit fileCreated(uiTr("书库信息已导出"), path);
     return path;
 }
 
@@ -1642,7 +1656,7 @@ QString LibraryModel::exportMarginDraft(const QString &id, const QVariantMap &pa
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
         return {};
-    emit fileCreated(QStringLiteral("边注草稿已另存"), path);
+    emit fileCreated(uiTr("边注草稿已另存"), path);
     return path;
 }
 
@@ -1745,7 +1759,7 @@ bool LibraryModel::checkAnnotationWrite(int index, bool saved, bool conflict)
     const auto id = m_records.at(index).id;
     if (LibraryStore::loadAnnotations(id, m_records[index].annotations))
         emit annotationsRefreshed(id);
-    emit errorOccurred(QStringLiteral("另一窗口已修改或删除此标注，本次操作未覆盖原记录"));
+    emit errorOccurred(uiTr("另一窗口已修改或删除此标注，本次操作未覆盖原记录"));
     return false;
 }
 

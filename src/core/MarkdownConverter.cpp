@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "MarkdownConverter.h"
 #include "InlineTypesetter.h"
 #include <QSet>
@@ -636,7 +637,7 @@ MarkdownResult convertMarkdown(const QString &source, const MarkdownOptions &opt
     };
 
     if (splits.isEmpty()) {
-        const QString title = result.title.isEmpty() ? QStringLiteral("正文") : result.title;
+        const QString title = result.title.isEmpty() ? uiTr("正文") : result.title;
         addChapter(title, lines);
     } else {
         if (splits.first() > 0) {
@@ -656,7 +657,7 @@ MarkdownResult convertMarkdown(const QString &source, const MarkdownOptions &opt
             const int end = (k + 1 < splits.size()) ? splits.at(k + 1) : lines.size();
             QString title = headingTitle(start);
             if (title.isEmpty())
-                title = QStringLiteral("第 %1 节").arg(k + 1);
+                title = uiTr("第 %1 节").arg(k + 1);
             addChapter(title, lines.mid(start, end - start));
         }
     }

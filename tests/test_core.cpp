@@ -12,6 +12,7 @@
 
 #include "core/BookLoader.h"
 #include "core/CoverFactory.h"
+#include "core/CssLite.h"
 #include "core/LibraryModel.h"
 #include "core/LibraryStore.h"
 #include "core/Locator.h"
@@ -52,6 +53,33 @@ private slots:
         QSqlDatabase::removeDatabase(QStringLiteral("moread_library"));
     }
 
+    void nestedPublisherStyles()
+    {
+        using namespace Qt::StringLiterals;
+        QDomDocument dom;
+        QVERIFY(dom.setContent(u"<html lang='zh-CN'><body><p/><p id='v' class='lead'/><aside/><p class='silent'/></body></html>"_s));
+        CssLite sheet;
+        sheet.parse(uR"(
+            :root { --ink: rgb(36, 45, 50); --loop: var(--loop); --pad: 12px }
+            :where(#v) { text-align: right }
+            p { text-align: center; color: var(--absent, var(--ink, rgb(0,0,0))); }
+            p:is(.lead, #other):not(.silent, [hidden]) { font-weight: bold; }
+            p.lead { font-weight: normal; }
+            body > :is(p:not(.silent,.small),h2):nth-last-of-type(2) { font-style: italic; }
+            p:nth-last-child(3):lang("zh") { margin: 3px var(--loop, var(--pad, 7px)); }
+            p:not(:is(.lead,.silent),#other) { display:none; }
+        )"_s);
+        const auto paragraphs = dom.elementsByTagName(u"p"_s);
+        const auto lead = sheet.propsFor(u"p"_s,u"v"_s,{u"lead"_s},paragraphs.at(1).toElement());
+        QVERIFY(lead.center && lead.bold && lead.italic && !lead.hidden);
+        QCOMPARE(lead.values.value(u"color"_s),u"rgb(36, 45, 50)"_s);
+        QCOMPARE(lead.values.value(u"margin-right"_s),u"12px"_s);
+        QCOMPARE(lead.values.value(u"margin-bottom"_s),u"3px"_s);
+        const auto other = sheet.propsFor(u"p"_s,{},{u"silent"_s},paragraphs.at(2).toElement());
+        QVERIFY(!other.hidden && !other.bold && !other.italic);
+        QVERIFY(sheet.propsFor(u"p"_s,{},{},paragraphs.at(0).toElement()).hidden);
+    }
+
     void textDecode()
     {
         const QString s = QStringLiteral("你好，世界。Hello!");
@@ -87,6 +115,9 @@ private slots:
             QFAIL(qPrintable(e.message()));
         }
         QCOMPARE(b.format, BookFormat::Epub);
+#ifdef MOREAD_READER_SANDBOX
+        QVERIFY(b.isolated && b.publication);
+#endif
         QCOMPARE(b.title, QStringLiteral("山海小记"));
         QCOMPARE(b.author, QStringLiteral("林砚"));
         QVERIFY(b.chapters.size() >= 4);

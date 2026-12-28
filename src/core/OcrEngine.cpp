@@ -1,10 +1,14 @@
+#include "core/UiText.h"
 #include "OcrEngine.h"
+#include "PdfReadSession.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QLibrary>
 #include <QPainter>
+#include <QPdfDocument>
+#include <QPdfSelection>
 #include <QRegularExpression>
 #include <QTransform>
 #include <QThread>
@@ -13,11 +17,16 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
-#include <vector>
-#ifdef MOREAD_HAS_OCR
-#define ORT_API_MANUAL_INIT
-#include <onnxruntime_cxx_api.h>
+#include <future>
+#include <optional>
+#include <utility>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
 #endif
+#include <numeric>
+#include <vector>
+#include "OcrRuntime.h"
+#include "OcrStructure.h"
 
 namespace mread {
 
@@ -34,8 +43,30 @@ bool OcrEngine::needsRecognition(const QString &nativeText)
     return folio.match(text).hasMatch();
 }
 
+template<typename Document>
+static bool pageNeedsRecognition(Document &pdf, int page)
+{
+    const auto selection = pdf.getAllText(page);
+    const auto text = selection.text().trimmed();
+    if (OcrEngine::needsRecognition(text)) return true;
+    if (text.size() > 512) return false;
+    // Searchable headers and footers often coexist with a scanned body.
+    const auto size = pdf.pagePointSize(page);
+    if (size.isEmpty()) return false;
+    const QRectF body(0, size.height()*.15, size.width(), size.height()*.70);
+    auto bounds = selection.bounds();
+    if (bounds.isEmpty()) bounds = pdf.getSelectionAtIndex(page,0,int(selection.text().size())).bounds();
+    if (bounds.isEmpty()) return false;
+    for (const auto &polygon : bounds)
+        if (body.intersects(polygon.boundingRect())) return false;
+    return true;
+}
+
+bool OcrEngine::needsRecognition(QPdfDocument &pdf, int page) { return pageNeedsRecognition(pdf,page); }
+bool OcrEngine::needsRecognition(PdfReadSession &pdf, int page) { return pageNeedsRecognition(pdf,page); }
+
 #ifdef MOREAD_HAS_OCR
-namespace {
+namespace ocr {
 QString asset(const QString &part)
 {
     return QCoreApplication::applicationDirPath() + QStringLiteral("/ocr/") + part;
@@ -47,13 +78,27 @@ void ensure(bool test, const QString &message)
 
 // Resolve ONNX only when OCR is requested. A reduced installation can still
 // open ordinary documents if the optional runtime is unavailable.
+QLibrary &runtime()
+{
+    static QLibrary cpu(asset(QStringLiteral("onnxruntime.dll")));
+    static QLibrary provider(asset(QStringLiteral("dml/onnxruntime.dll")));
+    static QLibrary *selected = [] {
+        if (OcrEngine::directMLAvailable()) {
+            provider.setLoadHints(QLibrary::PreventUnloadHint);
+            if (provider.load()) return &provider;
+        }
+        cpu.setLoadHints(QLibrary::PreventUnloadHint);
+        return &cpu;
+    }();
+    return *selected;
+}
+
 Ort::Env &environment()
 {
-    static QLibrary library(asset(QStringLiteral("onnxruntime.dll")));
     static const bool ready = [] {
-        library.setLoadHints(QLibrary::PreventUnloadHint);
+        auto &library = runtime();
         const auto api = reinterpret_cast<decltype(&OrtGetApiBase)>(library.resolve("OrtGetApiBase"));
-        ensure(api && api()->GetApi(ORT_API_VERSION), QStringLiteral("无法初始化 ONNX Runtime，请检查 ocr 目录"));
+        ensure(api && api()->GetApi(ORT_API_VERSION), uiTr("无法初始化 ONNX Runtime，请检查 ocr 目录"));
         Ort::InitApi(api()->GetApi(ORT_API_VERSION));
         return true;
     }();
@@ -66,45 +111,65 @@ Ort::Env &environment()
     return env;
 }
 
+Ort::SessionOptions options(int threads, bool directML)
+{
+    Ort::SessionOptions settings;
+    settings.SetIntraOpNumThreads(threads);
+    settings.SetInterOpNumThreads(1);
+    settings.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+    settings.AddConfigEntry("session.intra_op.allow_spinning", "0");
+    settings.DisableCpuMemArena();
+    settings.DisableMemPattern();
+    if (directML) {
+        static QLibrary dml(asset(QStringLiteral("dml/DirectML.dll")));
+        dml.setLoadHints(QLibrary::PreventUnloadHint);
+        using Append = OrtStatus *(ORT_API_CALL *)(OrtSessionOptions *, int);
+        const auto append = reinterpret_cast<Append>(runtime().resolve("OrtSessionOptionsAppendExecutionProvider_DML"));
+        ensure(append && dml.load(), uiTr("DirectML 运行库不可用"));
+        settings.SetExecutionMode(ORT_SEQUENTIAL);
+        Ort::ThrowOnError(append(settings, 0));
+    }
+    return settings;
+}
+} // namespace ocr
+namespace {
+using ocr::asset;
+using ocr::ensure;
+
 struct Model {
     Ort::Session session{nullptr};
     std::string input, output;
-    explicit Model(const QString &filename) {
-        auto &env = environment();
-        Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(qBound(1, QThread::idealThreadCount() / 3, 3));
-        options.SetInterOpNumThreads(1);
-        options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-        options.AddConfigEntry("session.intra_op.allow_spinning", "0");
-        options.DisableCpuMemArena();
-        options.DisableMemPattern();
+    Model(const QString &filename, bool gpu) {
+        auto &env = ocr::environment();
+        auto options = ocr::options(qBound(1, QThread::idealThreadCount() / 3, 3), gpu);
         const auto path = asset(filename).toStdWString();
         session = Ort::Session(env, path.c_str(), options);
         Ort::AllocatorWithDefaultOptions alloc;
-        ensure(session.GetInputCount() == 1 && session.GetOutputCount() > 0, QStringLiteral("OCR 模型接口不匹配"));
+        ensure(session.GetInputCount() == 1 && session.GetOutputCount() > 0, uiTr("OCR 模型接口不匹配"));
         input = session.GetInputNameAllocated(0, alloc).get();
         output = session.GetOutputNameAllocated(0, alloc).get();
     }
-    Ort::Value run(const QImage &src, int width, int height, int paddedWidth) {
-        const auto img = src.scaled(width, height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                            .convertToFormat(QImage::Format_RGB888);
-        ensure(!img.isNull(), QStringLiteral("文字识别图像缩放失败"));
+    Ort::Value run(const QList<QImage> &batch, int paddedWidth, int height) {
         const size_t area = size_t(paddedWidth) * height;
-        std::vector<float> pixels(3 * area, 0);
-        for (int y = 0; y < height; ++y) {
-            const auto *row = img.constScanLine(y);
-            for (int x = 0; x < width; ++x) {
-                auto *dst = pixels.data() + size_t(y) * paddedWidth + x;
-                for (int channel = 0; channel < 3; ++channel)
-                    dst[channel * area] = row[x * 3 + 2 - channel] * (1.f / 127.5f) - 1;
+        std::vector<float> pixels(3 * area * batch.size(), 0);
+        for (qsizetype i = 0; i < batch.size(); ++i) {
+            const auto img = batch.at(i).convertToFormat(QImage::Format_RGB888);
+            ensure(!img.isNull() && img.width() <= paddedWidth && img.height() == height, uiTr("文字识别图像缩放失败"));
+            for (int y = 0; y < height; ++y) {
+                const auto *row = img.constScanLine(y);
+                for (int x = 0; x < img.width(); ++x) {
+                    auto *dst = pixels.data() + 3 * area * i + size_t(y) * paddedWidth + x;
+                    for (int channel = 0; channel < 3; ++channel)
+                        dst[channel * area] = row[x * 3 + 2 - channel] * (1.f / 127.5f) - 1;
+                }
             }
         }
-        const std::array<int64_t, 4> shape{1, 3, height, paddedWidth};
+        const std::array<int64_t, 4> shape{batch.size(), 3, height, paddedWidth};
         auto info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
         auto value = Ort::Value::CreateTensor<float>(info, pixels.data(), pixels.size(), shape.data(), shape.size());
         const char *in = input.c_str(), *out = output.c_str();
         auto result = session.Run(Ort::RunOptions{nullptr}, &in, &value, 1, &out, 1);
-        ensure(result.at(0).IsTensor(), QStringLiteral("无效的 OCR 结果"));
+        ensure(result.at(0).IsTensor(), uiTr("无效的 OCR 结果"));
         return std::move(result.front());
     }
 };
@@ -113,6 +178,7 @@ struct Line {
     QRectF bounds;             // normalized on the original page
     QPolygonF polygon;         // in unscaled source pixels, ordered along text
     bool vertical = false;
+    int region = -1;
     double length = 0, height = 0;
 };
 
@@ -187,7 +253,7 @@ QList<Line> regions(const float *map, int width, int height, const QSize &source
         auto line = makeLine(points, width, height, source);
         if (line.bounds.isEmpty() || line.length < 5 || line.height < 4) continue;
         lines.append(std::move(line));
-        ensure(lines.size() <= 1500, QStringLiteral("页面中候选文字过多，请框选其中一部分"));
+        ensure(lines.size() <= 1500, uiTr("页面中候选文字过多，请框选其中一部分"));
     }
     // Group in reading order. A predominantly vertical page is read in
     // right-to-left columns. Inline groups on horizontal lines run left first.
@@ -233,6 +299,66 @@ QList<Line> regions(const float *map, int width, int height, const QSize &source
         rows.append(line);
     }
     return rows;
+}
+
+// Repeated parallel text baselines are sometimes classified together as
+// a single block. Keep spanning headings and footers above/below the
+// columns, and avoid splitting identified tables or vertical writing.
+void refineColumns(QList<OcrRegion> &regions, const QList<Line> &lines)
+{
+    if (lines.size() < 8 || std::any_of(regions.cbegin(), regions.cend(),
+            [](const auto &r) { return r.type == 21 || r.type == 3; })) return;
+    int best = 0;
+    double gutter = 0;
+    for (int percent = 23; percent <= 77; ++percent) {
+        const double x = percent * .01;
+        int left = 0, right = 0, across = 0;
+        double l0 = 1, l1 = 0, r0 = 1, r1 = 0;
+        for (const auto &line : lines) {
+            const auto b = line.bounds;
+            if (b.right() <= x-.016) {
+                ++left; l0 = qMin(l0,b.top()); l1 = qMax(l1,b.bottom());
+            } else if (b.left() >= x+.016) {
+                ++right; r0 = qMin(r0,b.top()); r1 = qMax(r1,b.bottom());
+            } else ++across;
+        }
+        if (qMin(left,right)<4 || across > lines.size()*.16 ||
+            qMin(l1,r1) - qMax(l0,r0) < .2) continue;
+        int score = qMin(left,right)*10 - across*12 - qAbs(percent-50);
+        if (score > best) { best = score; gutter = x; }
+    }
+    if (!best) return;
+    int nLeft = 0, nRight = 0;
+    for (const auto &r : regions) {
+        if (r.box.height() < .12) continue;
+        if (r.box.right() < gutter+.01) ++nLeft;
+        if (r.box.left() > gutter-.01) ++nRight;
+    }
+    if (nLeft && nRight) return; // model already assigns order to both columns
+    QRectF left, right;
+    QList<OcrRegion> ordered;
+    auto flush = [&] {
+        for (const auto &box : {left, right})
+            if (!box.isEmpty()) ordered.append({22, float(ordered.size()), 0, box});
+        left = right = {};
+    };
+    for (const auto &line : lines) {
+        const auto &b = line.bounds;
+        if (b.right() <= gutter) left |= b;
+        else if (b.left() >= gutter) right |= b;
+        else {
+            flush();
+            int type = 22;
+            float confidence = 0;
+            for (const auto &r : regions) if (r.box.contains(b.center()) && r.confidence > confidence) {
+                type = r.type;
+                confidence = r.confidence;
+            }
+            ordered.append({type, float(ordered.size()), confidence, b});
+        }
+    }
+    flush();
+    if (ordered.size() >= 2) regions = std::move(ordered);
 }
 
 QImage straighten(const Line &line, const QImage &original)
@@ -290,21 +416,34 @@ void appendLine(WordLayer &out, const Line &line, const Prediction &pred, const 
                              .boundingRect().intersected(QRectF(0,0,1,1));
         if (!box.isEmpty() && !QStringView(out.text).mid(begin).trimmed().isEmpty())
             out.spans.append({begin, int(out.text.size()), box, line.vertical});
+        if (out.uncertain.size() < 4096 && !box.isEmpty()) {
+            double score = 0;
+            for (int k=start; k<end; ++k) score += symbols[k].score;
+            score /= (end-start);
+            if (score < .82 && !QStringView(out.text).mid(begin).trimmed().isEmpty())
+                out.uncertain.append(QVariant(QVariantList{begin,int(out.text.size()),qRound(100*score)}));
+        }
         start = end;
     }
 }
 } // namespace
 
 struct OcrEngine::Impl {
-    Model detector{QStringLiteral("det.onnx")};
-    Model recognizer;
+    Model detector, recognizer;
+    OcrStructure structure;
+    bool gpu, layout, orient, english, handwriting, quantized;
     QStringList alphabet;
-    explicit Impl(bool english) : recognizer(english ? QStringLiteral("en_rec.onnx") : QStringLiteral("rec.onnx")) {
-        if (english) {
+    Impl(bool english, bool gpu, bool layout, bool orient, bool handwriting, bool quantized = false)
+        : detector(QStringLiteral("det.onnx"), gpu),
+          recognizer(handwriting ? QStringLiteral("structure/handwriting.onnx") :
+                     (quantized ? QStringLiteral("int8/") : QString()) +
+                     (english ? QStringLiteral("en_rec.onnx") : QStringLiteral("rec.onnx")), gpu),
+          gpu(gpu), layout(layout), orient(orient), english(english && !handwriting), handwriting(handwriting), quantized(quantized) {
+        if (this->english) {
             Ort::AllocatorWithDefaultOptions alloc;
             auto metadata = recognizer.session.GetModelMetadata();
             auto chars = metadata.LookupCustomMetadataMapAllocated("character", alloc);
-            ensure(chars && chars.get()[0], QStringLiteral("英文模型缺少字符表"));
+            ensure(chars && chars.get()[0], uiTr("英文模型缺少字符表"));
             alphabet = QString::fromUtf8(chars.get()).split(QLatin1Char('\n'));
             if (alphabet.last().isEmpty()) alphabet.removeLast();
             alphabet.prepend(QString());
@@ -312,7 +451,7 @@ struct OcrEngine::Impl {
             return;
         }
         QFile input(asset(QStringLiteral("ppocrv5_dict.txt")));
-        ensure(input.open(QFile::ReadOnly), QStringLiteral("无法读取 OCR 字符表"));
+        ensure(input.open(QFile::ReadOnly), uiTr("无法读取 OCR 字符表"));
         alphabet << QString();
         while (!input.atEnd()) {
             auto row = input.readLine();
@@ -322,13 +461,7 @@ struct OcrEngine::Impl {
         alphabet << QStringLiteral(" ");
     }
 
-    Prediction predict(const QImage &image) {
-        const int w = image.width(), pad = qMax(320, ((w+31)/32)*32);
-        auto tensor = recognizer.run(image, w, 48, pad);
-        const auto shape = tensor.GetTensorTypeAndShapeInfo().GetShape();
-        ensure(shape.size() == 3 && shape[0] == 1 && shape[1] > 0 && shape[1] <= 4096 && shape[2] == alphabet.size(),
-               QStringLiteral("PP-OCRv5 识别模型与字符表不匹配"));
-        const auto *scores = tensor.GetTensorData<float>();
+    Prediction decode(const float *scores, const std::vector<int64_t> &shape, int w, int pad) {
         Prediction result;
         result.steps = double(shape[1]) * w / pad;
         int last = -1;
@@ -349,8 +482,38 @@ struct OcrEngine::Impl {
         return result;
     }
 
-    WordLayer process(const QImage &image, int detail, const std::stop_token &stop) {
-        ensure(!image.isNull(), QStringLiteral("没有可识别的页面图像"));
+    QList<Prediction> predict(const QList<QImage> &images) {
+        int pad = 320;
+        for (const auto &img : images) pad = qMax(pad, ((img.width()+31)/32)*32);
+        auto tensor = recognizer.run(images, pad, 48);
+        const auto shape = tensor.GetTensorTypeAndShapeInfo().GetShape();
+        ensure(shape.size() == 3 && shape[0] == images.size() && shape[1] > 0 && shape[1] <= 4096 && shape[2] == alphabet.size(),
+               uiTr("PP-OCRv5 识别模型与字符表不匹配"));
+        const auto *scores = tensor.GetTensorData<float>();
+        QList<Prediction> predictions;
+        for (const auto &img : images) {
+            predictions.append(decode(scores, shape, img.width(), pad));
+            scores += shape[1] * shape[2];
+        }
+        return predictions;
+    }
+
+    struct Detected {
+        QImage original, upright;
+        QList<Line> lines;
+        int degrees = 0, detail = 0;
+    };
+    std::optional<Detected> prepared;
+
+    Detected detect(const QImage &original, int detail, const std::stop_token &stop, bool page) {
+        if (stop.stop_requested()) return {};
+        int degrees = 0;
+        if (page && orient && OcrStructure::available(QStringLiteral("orientation")) &&
+            qMin(original.width(), original.height()) > 256 &&
+            qMax(original.width(), original.height()) <= 3*qMin(original.width(), original.height()))
+            degrees = structure.orientation(original);
+        const auto image = degrees ? original.transformed(QTransform().rotate(-degrees)) : original;
+        ensure(!image.isNull(), uiTr("没有可识别的页面图像"));
         const int side = detail == 0 ? 896 : detail == 2 ? 1792 : 1280;
         const auto factor = qMin(2., double(side) / qMax(image.width(), image.height()));
         const int w = qMax(32, 32*qRound(image.width()*factor/32));
@@ -362,52 +525,276 @@ struct OcrEngine::Impl {
             QPainter painter(&src);
             painter.drawImage(QPoint(), image);
         }
-        auto output = detector.run(src, w, h, w);
+        if (stop.stop_requested()) return {};
+        auto output = detector.run({src.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)}, w, h);
         const auto shape = output.GetTensorTypeAndShapeInfo().GetShape();
         ensure(shape.size() == 4 && shape[0] == 1 && shape[1] == 1 && shape[2] > 0 && shape[3] > 0
-               && shape[2] <= 2048 && shape[3] <= 2048, QStringLiteral("PP-OCRv5 检测模型输出不匹配"));
+               && shape[2] <= 2048 && shape[3] <= 2048, uiTr("PP-OCRv5 检测模型输出不匹配"));
         auto lines = regions(output.GetTensorData<float>(), int(shape[3]), int(shape[2]), src.size(), stop);
         if (lines.isEmpty() && image.width() >= image.height()*2 && image.height() <= 240 && image.height() >= 10) {
             Line one;
             one.length = image.width(); one.height = image.height();
+            one.bounds = QRectF(0,0,1,1);
             one.polygon = QPolygonF(QRectF(image.rect())).mid(0,4);
             lines.append(one);
         }
+        return {original, src, std::move(lines), degrees, detail};
+    }
+
+    WordLayer process(const QImage &original, int detail, const std::stop_token &stop, bool page = true,
+                      const QImage &next = {}, const std::stop_token &prefetch = {}, bool extract = false, int candidates = 8) {
+        // The shared image is held until consumed. Reuse only that exact
+        // immutable raster, never another page of the same size.
+        auto pending = std::exchange(prepared, std::nullopt);
+        const bool reuse = page && pending && pending->detail == detail &&
+            pending->original.constBits() == original.constBits() && pending->original.size() == original.size() &&
+            pending->original.format() == original.format() && pending->original.bytesPerLine() == original.bytesPerLine();
+        auto data = reuse ? std::move(*pending) : detect(original, detail, stop, page);
+        pending.reset();
+        if (stop.stop_requested()) return {};
+        const auto &src = data.upright;
+        auto &lines = data.lines;
+        const auto degrees = data.degrees;
+        // Exactly one speculative detector call. It never touches the document,
+        // the database, the recognizer or a shared DirectML session. Joining
+        // before leaving the slot keeps foreground/translation quotas exact.
+        std::future<Detected> following;
+        std::stop_source speculative(std::nostopstate);
+        if (page && !gpu && !next.isNull() && !prefetch.stop_requested() && OcrEngine::pipelineAvailable())
+            speculative = std::stop_source();
+        const auto cancel = [&speculative] { speculative.request_stop(); };
+        std::stop_callback cancelled(stop, cancel);
+        std::stop_callback interrupted(prefetch, cancel);
+        if (speculative.stop_possible() && !speculative.stop_requested()) {
+            try {
+                following = std::async(std::launch::async, [this,next,detail,token=speculative.get_token()] {
+                    return detect(next,detail,token,true);
+                });
+            } catch (const std::system_error &) {}
+        }
         WordLayer layer;
-        for (const auto &line : std::as_const(lines)) {
+        layer.rotation = degrees;
+        const auto projection = QImage::trueMatrix(QTransform().rotate(degrees), 1, 1);
+        QList<OcrRegion> blocks;
+        const bool vertical = std::count_if(lines.cbegin(), lines.cend(), [](const Line &l) { return l.vertical; }) * 2 > lines.size();
+        // Layout detection and line recognition have independent sessions.
+        // On machines with capacity, overlap them within the same page slot.
+        // Each session has at most three intra-op threads and no spin waits.
+        const bool analyze = page && layout && !vertical && (extract || !lines.isEmpty()) && !stop.stop_requested();
+        const bool model = analyze && OcrStructure::available(QStringLiteral("layout"));
+        std::future<QList<OcrRegion>> analysis;
+        if (model && !following.valid() && QThread::idealThreadCount() >= 8) {
+            try {
+                analysis = std::async(std::launch::async, [this, src, stop] {
+                    return stop.stop_requested() ? QList<OcrRegion>() : structure.regions(src);
+                });
+            } catch (const std::system_error &) { /* Use the current thread instead. */ }
+        }
+        // Bound total output logits per call. A Chinese recognition step has
+        // over 18,000 classes. Group similar widths and restore reading order.
+        QList<int> order;
+        QList<Prediction> decoded(lines.size());
+        for (int i = 0; i < lines.size(); ++i) order.append(i);
+        auto width = [&](int i) { return qBound(8, qRound(48*lines[i].length/lines[i].height), 1792); };
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return width(a) < width(b); });
+        for (int pos = 0; pos < order.size();) {
             if (stop.stop_requested()) return {};
-            const auto crop = straighten(line, src);
-            if (crop.isNull()) continue;
-            auto pred = predict(crop);
-            if (pred.score < .63 && (line.vertical || detail == 2)) {
-                auto alt = predict(crop.transformed(QTransform().rotate(180)));
-                if (alt.score > pred.score + .08) { pred = alt; pred.reversed = true; }
+            QList<QImage> images;
+            QList<int> indices;
+            const int startWidth = qMax(320, width(order[pos]));
+            do {
+                const auto i = order[pos++];
+                const auto crop = straighten(lines[i], src);
+                if (!crop.isNull()) { indices.append(i); images.append(crop); }
+            } while (pos < order.size() && images.size() < (handwriting ? 3 : 6) && width(order[pos]) <= startWidth * 1.3 &&
+                     (images.size()+1)*qMax(320, width(order[pos])) <= 2688);
+            if (images.isEmpty()) continue;
+            auto batch = predict(images);
+            for (int j = 0; j < images.size(); ++j) {
+                const auto index = indices[j];
+                auto &pred = batch[j];
+                if (pred.score < .63 && (lines[index].vertical || detail == 2) && !stop.stop_requested()) {
+                    auto alt = predict({images[j].transformed(QTransform().rotate(180))}).first();
+                    if (alt.score > pred.score + .08) { pred = alt; pred.reversed = true; }
+                }
+                decoded[index] = std::move(pred);
             }
-            appendLine(layer, line, pred, src.size());
+        }
+        std::iota(order.begin(), order.end(), 0);
+        if (following.valid()) {
+            try {
+                auto upcoming = following.get();
+                if (!speculative.stop_requested() && !upcoming.original.isNull()) prepared = std::move(upcoming);
+            } catch (const std::exception &) {
+                // A speculative failure must not discard the page just read.
+                // The next page will report its own errors when scheduled.
+            }
+        }
+        if (analyze && !stop.stop_requested()) {
+            if (model) {
+                try { blocks = analysis.valid() ? analysis.get() : structure.regions(src); }
+                catch (const Ort::Exception &) { /* Retain geometric reading order. */ }
+                catch (const BookLoadError &) { /* Optional layout data is unavailable. */ }
+            }
+            refineColumns(blocks, lines);
+            for (const auto &block : blocks) {
+                const auto box = projection.mapRect(block.box);
+                layer.blocks.append(QVariantMap{{QStringLiteral("type"), block.label()}, {QStringLiteral("x"), box.x()},
+                    {QStringLiteral("y"), box.y()}, {QStringLiteral("w"), box.width()}, {QStringLiteral("h"), box.height()},
+                    {QStringLiteral("confidence"), block.confidence}});
+            }
+            for (auto &line : lines) {
+                double best = 0;
+                for (int i = 0; i < blocks.size(); ++i) {
+                    const auto &r = blocks.at(i);
+                    const auto box = line.bounds.intersected(r.box);
+                    if (box.isEmpty()) continue;
+                    const auto overlap = box.width()*box.height() / (line.bounds.width()*line.bounds.height());
+                    const auto score = overlap + (r.box.contains(line.bounds.center()) ? .4 : 0) + r.confidence*.1;
+                    if (overlap > .24 && score > best) { best = score; line.region = i; }
+                }
+            }
+            // Anchor unclassified lines to their nearest row. The model's
+            // learned order determines when a reader crosses a column gutter.
+            if (!blocks.isEmpty()) {
+                for (auto &line : lines) if (line.region < 0) {
+                    double best = 1e6;
+                    for (int i = 0; i < blocks.size(); ++i) {
+                        const double dist = QLineF(blocks.at(i).box.center(), line.bounds.center()).length();
+                        if (dist < best) { best = dist; line.region = i; }
+                    }
+                }
+                std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+                    return lines.at(a).region < lines.at(b).region;
+                });
+            }
+        }
+        for (const int i : std::as_const(order)) {
+            if (stop.stop_requested()) return {};
+            const auto &line = lines.at(i);
+            if (handwriting && decoded.at(i).symbols.size() == 1 &&
+                decoded.at(i).symbols.front().text == u"-") {
+                // Pen crossbars can form a second, nested detector box.
+                // Retain genuine standalone minus signs outside words.
+                bool stroke = false;
+                for (int j = 0; j < lines.size(); ++j) {
+                    if (decoded.at(j).symbols.size() < 2 || decoded.at(j).score < .48) continue;
+                    const auto &word = lines.at(j).bounds;
+                    if (word.contains(line.bounds.center()) && word.width() > line.bounds.width()*1.8) {
+                        stroke = true;
+                        break;
+                    }
+                }
+                if (stroke) continue;
+            }
+            const auto start = layer.text.size();
+            appendLine(layer, line, decoded.at(i), src.size());
+            if (line.region >= 0 && layer.text.size() > start) {
+                auto data = layer.blocks[line.region].toMap();
+                if (!data.contains(QStringLiteral("start"))) data.insert(QStringLiteral("start"), int(start + (start ? 1 : 0)));
+                data.insert(QStringLiteral("end"), int(layer.text.size()));
+                layer.blocks[line.region] = data;
+            }
+        }
+        if (extract && !blocks.isEmpty() && !stop.stop_requested()) structure.extract(src,blocks,layer,stop,candidates);
+        if (degrees) for (auto &span : layer.spans) {
+            span.box = projection.mapRect(span.box);
+            if (degrees != 180) span.vertical = !span.vertical;
         }
         return layer;
     }
 };
 
-OcrEngine::OcrEngine(bool english) try : d(std::make_unique<Impl>(english)) {}
-catch (const Ort::Exception &e) { throw BookLoadError(QStringLiteral("无法加载 OCR 模型 · ") + QString::fromUtf8(e.what()).left(160)); }
+OcrEngine::OcrEngine(bool english, bool gpu, bool layout, bool orient, bool handwriting, bool quantized) try
+{
+    if (gpu && directMLAvailable()) {
+        try { d = std::make_unique<Impl>(english, true, layout, orient, handwriting); }
+        catch (const std::exception &) { /* Partial driver support. Use the CPU provider below. */ }
+    }
+    if (!d && quantized && !handwriting && int8Available()) {
+        try { d = std::make_unique<Impl>(english, false, layout, orient, false, true); }
+        catch (const std::exception &) { /* Fall back to original weights. */ }
+    }
+    if (!d) d = std::make_unique<Impl>(english, false, layout, orient, handwriting);
+}
+catch (const Ort::Exception &e) { throw BookLoadError(uiTr("无法加载 OCR 模型 · ") + QString::fromUtf8(e.what()).left(160)); }
+
+bool OcrEngine::usingDirectML() const { return d && d->gpu; }
+bool OcrEngine::usingInt8() const { return d && d->quantized; }
+bool OcrEngine::int8Available()
+{
+    return QFileInfo(asset(QStringLiteral("int8/rec.onnx"))).isFile()
+        && QFileInfo(asset(QStringLiteral("int8/en_rec.onnx"))).isFile();
+}
+bool OcrEngine::directMLAvailable()
+{
+    return QFileInfo::exists(asset(QStringLiteral("dml/onnxruntime.dll"))) &&
+           QFileInfo::exists(asset(QStringLiteral("dml/DirectML.dll")));
+}
+QString OcrEngine::analyzeSelection(const QImage &image, const QString &mode, int detail, const std::stop_token &stop)
+{
+    if (mode == u"formula") return d->structure.formula(image, stop);
+    const auto source = mode == u"unwarp" ? d->structure.unwarp(image) : image;
+    WordLayer layer;
+    try { layer = d->process(source, detail, stop, false); }
+    catch (const Ort::Exception &) {
+        if (!d->gpu && !d->quantized) throw;
+        d = std::make_unique<Impl>(d->english, false, d->layout, d->orient, d->handwriting);
+        layer = d->process(source, detail, stop, false);
+    }
+    if (mode == u"table" && !stop.stop_requested()) return d->structure.table(image, layer);
+    return layer.text;
+}
 bool OcrEngine::available()
 {
-    for (const auto &part : {QStringLiteral("onnxruntime.dll"), QStringLiteral("det.onnx"),
+    if (!directMLAvailable() && !QFileInfo::exists(asset(QStringLiteral("onnxruntime.dll")))) return false;
+    for (const auto &part : {QStringLiteral("det.onnx"),
                              QStringLiteral("rec.onnx"), QStringLiteral("en_rec.onnx"), QStringLiteral("ppocrv5_dict.txt")})
         if (!QFileInfo::exists(asset(part))) return false;
     return true;
 }
-WordLayer OcrEngine::read(const QImage &image, int detail, const std::stop_token &stop)
+bool OcrEngine::pipelineAvailable()
 {
-    try { return d->process(image, detail, stop); }
-    catch (const Ort::Exception &e) { throw BookLoadError(QStringLiteral("OCR 推理失败 · ") + QString::fromUtf8(e.what()).left(160)); }
+    if (QThread::idealThreadCount() < 8) return false;
+#ifdef Q_OS_WIN
+    MEMORYSTATUSEX status{sizeof(status)};
+    if (!GlobalMemoryStatusEx(&status) || status.ullAvailPhys < (2ULL << 30)) return false;
+#endif
+    return true;
+}
+bool OcrEngine::hasPreparedPage() const { return d && d->prepared.has_value(); }
+void OcrEngine::discardPreparedPage() { if (d) d->prepared.reset(); }
+
+WordLayer OcrEngine::read(const QImage &image, int detail, const std::stop_token &stop, const QImage &next,
+                          const std::stop_token &prefetch, bool extract, int candidates)
+{
+    try {
+        if (d->gpu || d->quantized) {
+            try {
+                if (d->gpu) return d->process(image, detail, stop, true, {}, {}, extract, candidates);
+                return d->process(image, detail, stop, true, next, prefetch, extract, candidates);
+            }
+            catch (const Ort::Exception &) {
+                d = std::make_unique<Impl>(d->english, false, d->layout, d->orient, d->handwriting);
+            }
+        }
+        return d->process(image, detail, stop, true, next, prefetch, extract, candidates);
+    }
+    catch (const Ort::Exception &e) { throw BookLoadError(uiTr("OCR 推理失败 · ") + QString::fromUtf8(e.what()).left(160)); }
 }
 #else
 struct OcrEngine::Impl {};
-OcrEngine::OcrEngine(bool) {}
+OcrEngine::OcrEngine(bool, bool, bool, bool, bool, bool) {}
+bool OcrEngine::usingInt8() const { return false; }
+bool OcrEngine::int8Available() { return false; }
+bool OcrEngine::directMLAvailable() { return false; }
+bool OcrEngine::usingDirectML() const { return false; }
+QString OcrEngine::analyzeSelection(const QImage &, const QString &, int, const std::stop_token &) { return {}; }
 bool OcrEngine::available() { return false; }
-WordLayer OcrEngine::read(const QImage &, int, const std::stop_token &) { throw BookLoadError(QStringLiteral("未安装本地文字识别组件")); }
+WordLayer OcrEngine::read(const QImage &, int, const std::stop_token &, const QImage &, const std::stop_token &, bool, int) { throw BookLoadError(uiTr("未安装本地文字识别组件")); }
+bool OcrEngine::pipelineAvailable() { return false; }
+bool OcrEngine::hasPreparedPage() const { return false; }
+void OcrEngine::discardPreparedPage() {}
 #endif
 OcrEngine::~OcrEngine() = default;
 } // namespace mread

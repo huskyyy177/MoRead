@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "LocalDictionary.h"
 #include "TextUtils.h"
 
@@ -171,16 +172,16 @@ QString englishDefinition(const QString &key)
         {QStringLiteral("谢谢"), QStringLiteral("thank you · thanks")},
         {QStringLiteral("再见"), QStringLiteral("goodbye · see you")},
         {QStringLiteral("中文"), QStringLiteral("Chinese")},
-        {QStringLiteral("英语"), QStringLiteral("English")},
+        {uiTr("英语"), QStringLiteral("English")},
         {QStringLiteral("离线"), QStringLiteral("offline")},
-        {QStringLiteral("翻译"), QStringLiteral("translate · translation · interpret")},
+        {uiTr("翻译"), QStringLiteral("translate · translation · interpret")},
         {QStringLiteral("词典"), QStringLiteral("dictionary · lexicon")},
         {QStringLiteral("阅读"), QStringLiteral("read · reading")},
         {QStringLiteral("苹果"), QStringLiteral("apple")},
         {QStringLiteral("书"), QStringLiteral("book")},
         {QStringLiteral("书籍"), QStringLiteral("books · publications")}
     };
-    if (everyday.contains(key)) return QStringLiteral("〔日常汉英〕\n%1\n%2").arg(key, everyday.value(key));
+    if (everyday.contains(key)) return uiTr("〔日常汉英〕\n%1\n%2").arg(key, everyday.value(key));
     EnglishLexicon lexicon;
     auto result = lexicon.find(key.toUtf8());
     if (result.isEmpty() && key.endsWith(QStringLiteral("'s"))) result = lexicon.find(key.chopped(2).toUtf8());
@@ -197,15 +198,15 @@ QString englishDefinition(const QString &key)
     if (result.startsWith('@')) result = lexicon.find(QByteArrayView(result).sliced(1));
     if (result.isEmpty()) return {};
     if (key.front().script() == QChar::Script_Han)
-        return QStringLiteral("〔汉英反查 · ECDICT〕\n%1\n%2").arg(key, QString::fromUtf8(result));
+        return uiTr("〔汉英反查 · ECDICT〕\n%1\n%2").arg(key, QString::fromUtf8(result));
     const auto supplement = key == QStringLiteral("hello") ? QStringLiteral("\n你好，您好（问候语）")
                           : key == QStringLiteral("offline") ? QStringLiteral("\n离线的，未联网的") : QString();
-    return QStringLiteral("〔英汉词典 · ECDICT〕\n") + QString::fromUtf8(result) + supplement;
+    return uiTr("〔英汉词典 · ECDICT〕\n") + QString::fromUtf8(result) + supplement;
 }
 
 QString importStarDict(const QString &path, const QString &header, const std::stop_token &stop, const DictionarySink &add)
 {
-    const auto invalid = QStringLiteral("StarDict 词典数据不完整或格式有误，已保留原词典");
+    const auto invalid = uiTr("StarDict 词典数据不完整或格式有误，已保留原词典");
     if (!header.startsWith(QStringLiteral("StarDict"))) return invalid;
     const auto sequence = QRegularExpression(QStringLiteral("(?m)^sametypesequence=([^\\s]+)")).match(header).captured(1).toLatin1();
     const auto expected = QRegularExpression(QStringLiteral("(?m)^wordcount=(\\d+)")).match(header).captured(1).toLongLong();
@@ -215,7 +216,7 @@ QString importStarDict(const QString &path, const QString &header, const std::st
     auto *index = idx.open(base + QStringLiteral(".idx"), QStringLiteral(".gz"), 256LL << 20, stop);
     auto *data = dict.open(base + QStringLiteral(".dict"), QStringLiteral(".dz"), 2LL << 30, stop);
     if (!index || !data)
-        return QStringLiteral("请将同名的 .ifo、.idx 或 .idx.gz、.dict 或 .dict.dz 放在同一目录，并检查文件是否完整");
+        return uiTr("请将同名的 .ifo、.idx 或 .idx.gz、.dict 或 .dict.dz 放在同一目录，并检查文件是否完整");
     struct Record { qint64 offset; quint32 length; };
     QFile synonyms(base + QStringLiteral(".syn"));
     if (synonyms.exists() && !synonyms.open(QIODevice::ReadOnly)) return invalid;

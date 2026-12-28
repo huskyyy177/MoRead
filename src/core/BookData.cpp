@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "BookData.h"
 #include "TextUtils.h"
 
@@ -62,7 +63,8 @@ int WordLayer::caret(const QPointF &point, bool clamp) const
     if (!closest) return -1;
     const auto &r = closest->box;
     qreal ratio = qBound(0., closest->vertical ? (point.y() - r.top()) / r.height() : (point.x() - r.left()) / r.width(), 1.);
-    if (QStringView(text).mid(closest->start, closest->end - closest->start).isRightToLeft()) ratio = 1 - ratio;
+    const bool reversed = rotation == 180 || (rotation == 90 && !closest->vertical) || (rotation == 270 && closest->vertical);
+    if (QStringView(text).mid(closest->start, closest->end - closest->start).isRightToLeft() != reversed) ratio = 1 - ratio;
     auto pos = closest->start + qRound((closest->end - closest->start) * ratio);
     if (pos > closest->start && pos < closest->end && text.at(pos).isLowSurrogate()) --pos;
     return pos;
@@ -76,7 +78,8 @@ QList<QPolygonF> WordLayer::regions(int from, int to) const
         if (span.start >= to) break;
         const auto length = span.end - span.start;
         auto first = qMax(0, from - span.start), last = qMin(length, to - span.start);
-        if (QStringView(text).mid(span.start, length).isRightToLeft()) {
+        const bool reversed = rotation == 180 || (rotation == 90 && !span.vertical) || (rotation == 270 && span.vertical);
+        if (QStringView(text).mid(span.start, length).isRightToLeft() != reversed) {
             std::swap(first, last);
             first = length - first;
             last = length - last;
@@ -176,7 +179,7 @@ QString formatLabel(BookFormat format)
     case BookFormat::Unknown:
         break;
     }
-    return QStringLiteral("未知");
+    return uiTr("未知");
 }
 
 QString formatName(BookFormat format)
@@ -250,7 +253,7 @@ BookFormat formatFromExtension(const QString &suffix)
 
 QString supportedExtensionsFilter()
 {
-    return QStringLiteral("电子书 (*.epub *.pdf *.mobi *.azw *.azw3 *.prc *.txt *.fb2 *.docx *.md "
+    return uiTr("电子书 (*.epub *.pdf *.mobi *.azw *.azw3 *.prc *.txt *.fb2 *.docx *.md "
                           "*.markdown *.html *.htm *.xhtml *.cbz *.cb7 *.cbr *.djvu *.djv *.xps *.oxps *.chm *.kfx *.kfx-zip *.pdb);;EPUB (*.epub);;PDF (*.pdf);;"
                           "Kindle (*.mobi *.azw *.azw3 *.prc *.pdb *.kfx *.kfx-zip);;纯文本 (*.txt);;FB2 (*.fb2);;"
                           "Word (*.docx);;Markdown (*.md *.markdown);;网页 (*.html *.htm *.xhtml);;"

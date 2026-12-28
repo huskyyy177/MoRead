@@ -1,0 +1,50 @@
+{
+  "schema": "moread/commands-2",
+  "id": "reader.field-notes",
+  "name": "阅读核对工具",
+  "version": "1.0.0",
+  "author": "MoRead",
+  "description": "在书内核对术语、记录疑点、添加书签或查看文档属性。",
+  "permissions": [
+    "metadata.read", "selection.read", "reader.inspect", "reader.search",
+    "reader.lookup", "reader.bookmark", "annotations.write"
+  ],
+  "actions": [
+    {
+      "id": "citation",
+      "label": "预览带来源的选文",
+      "type": "show",
+      "template": "《{{title}}》 · {{chapter}} · {{page}}\n\n{{selection}}"
+    },
+    {
+      "id": "look-up",
+      "label": "在离线词典中查询",
+      "type": "lookup"
+    },
+    {
+      "id": "occurrences",
+      "label": "在本书检索所选词语",
+      "type": "search",
+      "template": "{{selection}}"
+    },
+    {
+      "id": "follow-up",
+      "label": "标记待核对段落",
+      "type": "note",
+      "template": "待核对 · {{date}}",
+      "color": "pink",
+      "layout": "flow"
+    },
+    {
+      "id": "mark",
+      "label": "保留本页位置",
+      "type": "bookmark"
+    },
+    {
+      "id": "inspect",
+      "label": "查看安全属性与隐藏内容",
+      "type": "inspect",
+      "formats": ["PDF", "EPUB", "DOCX", "HTML", "TXT", "MARKDOWN", "CBZ", "CBR", "CB7"]
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "PublicationStyles.h"
 #include "../core/BookData.h"
 #include "../core/FixedPage.h"
@@ -15,6 +16,7 @@
 #include <QSet>
 #include <QTextBlock>
 #include <QTextDocument>
+#include <QUrl>
 
 namespace mread {
 
@@ -209,12 +211,13 @@ QByteArray fallbackConvertHtml(const QString &raw, const HtmlConvertOptions &opt
 
 } // namespace
 
-BookData parseEpub(const QString &path)
+BookData parseEpub(const QString &path, ZipArchive *archive)
 {
-    ZipArchive zip;
+    ZipArchive local;
+    ZipArchive &zip = archive ? *archive : local;
     QString err;
-    if (!zip.open(path, &err))
-        throw BookLoadError(QStringLiteral("EPUB 解析失败：%1").arg(err));
+    if (archive ? !zip.isValid() : !zip.open(path, &err))
+        throw BookLoadError(uiTr("EPUB 解析失败：%1").arg(err));
 
     // 1. container.xml -> OPF path
     QString opfPath;
@@ -237,13 +240,13 @@ BookData parseEpub(const QString &path)
         }
     }
     if (opfPath.isEmpty())
-        throw BookLoadError(QStringLiteral("EPUB 缺少 OPF 清单文件"));
+        throw BookLoadError(uiTr("EPUB 缺少 OPF 清单文件"));
     opfPath = cleanZipPath(opfPath);
     const QString opfDir = dirName(opfPath);
 
     QDomDocument opf;
     if (!parseXml(zip.read(opfPath), opf))
-        throw BookLoadError(QStringLiteral("EPUB 的 OPF 清单无法解析"));
+        throw BookLoadError(uiTr("EPUB 的 OPF 清单无法解析"));
     const QDomElement package = opf.documentElement();
 
     BookData book;
@@ -323,12 +326,18 @@ BookData parseEpub(const QString &path)
             it.fullPath = joinZipPath(opfDir, it.href);
             if (it.id.isEmpty() || it.href.isEmpty())
                 continue;
+            // OPF may also declare remote resources. Check local entries
+            // against the directory already loaded, without reading bodies.
+            const QUrl reference(it.href);
+            if (reference.isRelative() && reference.authority().isEmpty() && !zip.contains(it.fullPath))
+                book.missingLocalAssets = true;
             items.append(it);
+            if (!it.mediaType.isEmpty()) book.publicationMediaTypes.insert(it.fullPath, it.mediaType);
             itemById.insert(it.id, it);
         }
     }
     if (items.isEmpty())
-        throw BookLoadError(QStringLiteral("EPUB 清单为空"));
+        throw BookLoadError(uiTr("EPUB 清单为空"));
 
     // Stylesheets are resolved relative to their own archive paths. Share
     // expanded sheets between chapters without leaking unrelated styles.
@@ -390,10 +399,10 @@ BookData parseEpub(const QString &path)
         }
     }
     if (spineItems.isEmpty())
-        throw BookLoadError(QStringLiteral("EPUB 中没有可显示的章节"));
+        throw BookLoadError(uiTr("EPUB 中没有可显示的章节"));
 
-    // Mixed publications keep their full reading order in reflow mode.
-    // For an all-fixed spine, honor both package and individual layout hints.
+    // An all-fixed spine uses a paged document. A mixed spine instead keeps
+    // the viewport and drawing nodes alongside each fixed chapter's text.
     prePaginated = std::all_of(spineItems.cbegin(), spineItems.cend(), [](const auto &item) { return item.fixed; });
     QSet<QString> coverDocuments;
     for (auto ref = guideEl.firstChildElement(); !ref.isNull(); ref = ref.nextSiblingElement()) {
@@ -412,20 +421,22 @@ BookData parseEpub(const QString &path)
             if (image.isNull()) continue;
             Chapter ch;
             ch.id = it.fullPath;
-            ch.title = QStringLiteral("第 %1 页").arg(si + 1);
+            ch.publisherFixed = it.fixed;
+            ch.title = uiTr("第 %1 页").arg(si + 1);
             ch.html = QStringLiteral("<p><img src=\"%1\"/></p>").arg(url);
             ch.blockCount = 1;
             chapterByPath.insert(it.fullPath.toLower(), int(book.chapters.size()));
-            book.chapters.append(ch);
-            if (prePaginated) {
+            if (it.fixed) {
                 FixedPage page;
                 page.viewport = image.size();
                 FixedNode node;
                 node.image = url;
                 node.rect = QRectF(QPointF(), page.viewport);
                 page.items.append(node);
-                book.fixedPages.append(page);
+                if (prePaginated) book.fixedPages.append(page);
+                else ch.plate = QSharedPointer<FixedPage>::create(std::move(page));
             }
+            book.chapters.append(ch);
             continue;
         }
         const QString raw = decodeText(zip.read(it.fullPath));
@@ -436,9 +447,10 @@ BookData parseEpub(const QString &path)
         opts.baseDir = dirName(it.fullPath);
         HtmlConvertResult res = convertXhtml(raw, opts);
         FixedPage fixed;
-        if (prePaginated) fixed = layoutFixedPage(raw, opts);
+        if (it.fixed) fixed = layoutFixedPage(raw, opts);
         Chapter ch;
         ch.id = it.fullPath;
+        ch.publisherFixed = it.fixed;
         if ((res.ok && !res.html.trimmed().isEmpty()) || !fixed.items.isEmpty()) {
             ch.html = res.html;
             ch.rightToLeft = res.rightToLeft;
@@ -447,7 +459,7 @@ BookData parseEpub(const QString &path)
             ch.anchorBlocks = res.anchors;
             ch.footnotes = res.footnotes;
             ch.blockCount = res.blockCount;
-            ch.title = res.firstHeading.isEmpty() ? QStringLiteral("第 %1 章").arg(si + 1) : res.firstHeading;
+            ch.title = res.firstHeading.isEmpty() ? uiTr("第 %1 章").arg(si + 1) : res.firstHeading;
             wordEstimate += estimateWordCount(stripHtml(res.html));
         } else {
             // Fallback for malformed XHTML.
@@ -457,7 +469,7 @@ BookData parseEpub(const QString &path)
             const QString html = QString::fromUtf8(htmlBytes);
             if (!stripHtml(html).trimmed().isEmpty() || html.contains(QStringLiteral("<img"))) {
                 ch.html = html;
-                ch.title = !firstHeading.isEmpty() ? firstHeading : (title.isEmpty() ? QStringLiteral("第 %1 章").arg(si + 1) : title);
+                ch.title = !firstHeading.isEmpty() ? firstHeading : (title.isEmpty() ? uiTr("第 %1 章").arg(si + 1) : title);
                 wordEstimate += estimateWordCount(stripHtml(html));
             } else {
                 continue;
@@ -472,11 +484,18 @@ BookData parseEpub(const QString &path)
             && ch.html.contains(QStringLiteral("<img")))
             continue;
         if (prePaginated) book.fixedPages.append(fixed);
+        else if (it.fixed && !fixed.viewport.isEmpty() && !fixed.items.isEmpty()) {
+            if (stripHtml(ch.html).trimmed().isEmpty()) {
+                // SVG captions can be absent from the ordinary HTML import.
+                for (const auto &node : fixed.items) if (!node.html.isEmpty()) ch.html += node.html;
+            }
+            ch.plate = QSharedPointer<FixedPage>::create(std::move(fixed));
+        }
         book.chapters.append(ch);
         chapterByPath.insert(it.fullPath.toLower(), chapterIndex);
     }
     if (book.chapters.isEmpty())
-        throw BookLoadError(QStringLiteral("EPUB 中没有找到可读内容"));
+        throw BookLoadError(uiTr("EPUB 中没有找到可读内容"));
 
     if (prePaginated && std::all_of(book.fixedPages.cbegin(), book.fixedPages.cend(),
                                     [](const FixedPage &p) { return !p.viewport.isEmpty() && !p.items.isEmpty(); }))

@@ -1,8 +1,10 @@
+#include "core/UiText.h"
 #include "ComicDecoder.h"
 #include "../core/BookData.h"
 #include <QCoreApplication>
 #include <QFile>
 #include <QLibrary>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QVector>
 
@@ -101,15 +103,16 @@ public:
 }
 
 ComicAccess decodeComic(const QString &path, const QString &password, const std::function<bool(const QString &)> &accept,
-                        const std::function<bool(const QString &, const QByteArray &)> &receive)
+                        const std::function<bool(const QString &, const QByteArray &)> &receive,QVariantMap *inventory)
 {
+    using namespace Qt::StringLiterals;
     QLibrary library(QCoreApplication::applicationDirPath() + QStringLiteral("/moread_comics.dll"));
     auto factory = reinterpret_cast<CreateObject>(library.resolve("CreateObject"));
     if (!factory) return ComicAccess::Unavailable;
     auto *source = new Input;
     CMyComPtr<IInStream> input(source);
     source->source.setFileName(path);
-    if (!source->source.open(QIODevice::ReadOnly)) throw BookLoadError(QStringLiteral("无法打开漫画文件"));
+    if (!source->source.open(QIODevice::ReadOnly)) throw BookLoadError(uiTr("无法打开漫画文件"));
     const auto header = source->source.peek(8);
     unsigned char id;
     if (header.startsWith("Rar!\x1a\x07\x01")) id = 0xcc;
@@ -117,6 +120,7 @@ ComicAccess decodeComic(const QString &path, const QString &password, const std:
     else if (header.startsWith("7z\xbc\xaf\x27\x1c")) id = 7;
     else if (header.startsWith("PK\x03\x04")) id = 1;
     else return ComicAccess::Unavailable;
+    if (inventory) inventory->insert(u"container"_s,id==0xcc?u"RAR5"_s:id==3?u"RAR"_s:id==7?u"7z"_s:u"ZIP"_s);
     const GUID format{0x23170f69, 0x40c1, 0x278a, {0x10, 0, 0, 1, 0x10, id, 0, 0}};
     auto *extract = new Extract(password, receive);
     CMyComPtr<IArchiveOpenCallback> callback(extract);
@@ -124,14 +128,21 @@ ComicAccess decodeComic(const QString &path, const QString &password, const std:
     if (factory(&format, &IID_IInArchive, reinterpret_cast<void **>(&archive)) != S_OK || !archive)
         return ComicAccess::Unavailable;
     if (archive->Open(input, nullptr, callback) != S_OK) {
+        if (inventory && extract->prompted) inventory->insert(u"lockedDirectory"_s,true);
         if (extract->prompted && password.isEmpty()) return ComicAccess::NeedsPassword;
-        if (extract->prompted) throw BookLoadError(QStringLiteral("密码不正确，或漫画目录损坏"));
-        throw BookLoadError(QStringLiteral("漫画目录损坏或不支持此分卷格式"));
+        if (extract->prompted) throw BookLoadError(uiTr("密码不正确，或漫画目录损坏"));
+        throw BookLoadError(uiTr("漫画目录损坏或不支持此分卷格式"));
     }
     const auto close = qScopeGuard([&] { archive->Close(); });
     UInt32 count = 0;
-    if (archive->GetNumberOfItems(&count) != S_OK || count > 100000) throw BookLoadError(QStringLiteral("压缩包目录过大或无法读取"));
+    if (archive->GetNumberOfItems(&count) != S_OK || count > 100000) throw BookLoadError(uiTr("压缩包目录过大或无法读取"));
     extract->names.resize(count);
+    if (inventory) {
+        inventory->insert(u"entries"_s,count);
+        inventory->insert(u"lockedDirectory"_s,extract->prompted);
+    }
+    int encrypted=0;
+    QStringList algorithms;
     QVector<UInt32> entries;
     for (UInt32 i = 0; i < count; ++i) {
         auto flag = [&](PROPID property) {
@@ -147,18 +158,37 @@ ComicAccess decodeComic(const QString &path, const QString &password, const std:
             || SysStringLen(name.bstrVal) > 4096) continue;
         auto key = QString::fromWCharArray(name.bstrVal).replace(QLatin1Char('\\'), QLatin1Char('/'));
         if (!accept(key)) continue;
-        if (password.isEmpty() && flag(kpidEncrypted)) return ComicAccess::NeedsPassword;
+        if (flag(kpidEncrypted)) {
+            if (!inventory && password.isEmpty()) return ComicAccess::NeedsPassword;
+            ++encrypted;
+            if (inventory && algorithms.size()<5) {
+                PROPVARIANT method{};
+                if (archive->GetProperty(i,kpidMethod,&method)==S_OK && method.vt==VT_BSTR && method.bstrVal) {
+                    const auto value=QString::fromWCharArray(method.bstrVal, qMin<UINT>(256,SysStringLen(method.bstrVal)));
+                    static const QRegularExpression cipher(u"(?:AES[- ]?(?:128|192|256)|7zAES|ZipCrypto)"_s,
+                                                           QRegularExpression::CaseInsensitiveOption);
+                    const auto match=cipher.match(value);
+                    if (match.hasMatch() && !algorithms.contains(match.captured())) algorithms.append(match.captured());
+                }
+                PropVariantClear(&method);
+            }
+        }
         extract->names[i] = key;
         entries.append(i);
-        if (entries.size() > 50000) throw BookLoadError(QStringLiteral("漫画页数超过 50,000 页"));
+        if (entries.size() > 50000) throw BookLoadError(uiTr("漫画页数超过 50,000 页"));
     }
-    if (entries.isEmpty()) throw BookLoadError(QStringLiteral("压缩包内没有支持的漫画图片"));
+    if (inventory) {
+        inventory->insert(u"lockedItems"_s,encrypted);
+        if (!algorithms.isEmpty()) inventory->insert(u"algorithm"_s,algorithms.join(u" / "_s));
+    }
+    if (encrypted && password.isEmpty()) return ComicAccess::NeedsPassword;
+    if (entries.isEmpty()) throw BookLoadError(uiTr("压缩包内没有支持的漫画图片"));
     const auto status = archive->Extract(entries.constData(), UInt32(entries.size()), 0, extract);
     if (extract->prompted && password.isEmpty()) return ComicAccess::NeedsPassword;
     if (extract->invalid || (extract->prompted && status != S_OK && !extract->storageError))
-        throw BookLoadError(QStringLiteral("密码不正确，或加密漫画损坏"));
-    if (extract->storageError) throw BookLoadError(QStringLiteral("漫画缓存空间不足或超出大小上限"));
-    if (status != S_OK) throw BookLoadError(QStringLiteral("无法读取该压缩方式，或漫画分卷不完整"));
+        throw BookLoadError(uiTr("密码不正确，或加密漫画损坏"));
+    if (extract->storageError) throw BookLoadError(uiTr("漫画缓存空间不足或超出大小上限"));
+    if (status != S_OK) throw BookLoadError(uiTr("无法读取该压缩方式，或漫画分卷不完整"));
     return ComicAccess::Open;
 }
 } // namespace mread

@@ -5,7 +5,7 @@ on:
       run_tests:
         description: Run the functional test suite
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -17,6 +17,7 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       QT_QUICK_BACKEND: software
+      QT_QPA_FONTDIR: C:/Windows/Fonts
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,8 +37,27 @@ jobs:
         run: ./scripts/build-translation.ps1 -Jobs 3
       - name: Prepare PaddleOCR mobile models and ONNX Runtime
         run: ./scripts/build-ocr.ps1
+      - name: Prepare OCR structure models, DirectML and PDF/A validation
+        run: |
+          python -m pip install numpy protobuf
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/quantize-ocr.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/build-structure.ps1
+          ./scripts/build-directml.ps1
+          ./scripts/build-pdfa.ps1
       - name: Prepare PDFium with XFA and V8
         run: ./scripts/build-pdfium.ps1
+      - name: Prepare WebView2 and the isolated document worker
+        run: |
+          python scripts/build-document.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/compact-document.py
+      - name: Prepare offline retrieval and question answering
+        run: |
+          python scripts/build-research.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/build-qa.py --jobs 3
       - name: Locate the native PDF SDK
         # The wheel version and native SDK version (1.28.6) differ.
         run: python -m pip install --only-binary=:all: --no-deps pymupdf==2.1
@@ -47,7 +67,13 @@ jobs:
         run: cmake --build --preset windows-release --parallel 3
       - name: Functional tests
         if: inputs.run_tests
-        run: ctest --preset windows-release --output-on-failure
+        run: python scripts/compatibility.py --build build --strict
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.run_tests
+        with:
+          name: MoRead-compatibility
+          path: build/compatibility-results.xml
+          if-no-files-found: warn
       - name: Prepare the portable distribution
         run: ./scripts/deploy.ps1 -QtRoot $env:QT_ROOT_DIR -Zip
       - uses: actions/upload-artifact@v4

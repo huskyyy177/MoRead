@@ -29,12 +29,15 @@ public:
     Q_INVOKABLE bool setEnabled(const QString &id, bool enabled);
     Q_INVOKABLE bool remove(const QString &id);
     Q_INVOKABLE QVariantMap execute(QObject *session, const QString &command);
+    // The console SDK and app share one parser, permission model and
+    // template expander. The console never creates a reader or library.
+    static QString validate(const QJsonObject &obj);
+    static QVariantMap describe(const QJsonObject &obj);
+    static QString expandTemplate(const QString &pattern, const QVariantMap &fields);
 signals:
     void changed();
 
 private:
-    static QString validate(const QJsonObject &obj);
-    static QVariantMap describe(const QJsonObject &obj);
     bool write(const QJsonObject &obj, bool update);
     bool fail(const QString &error);
     QMap<QString, QJsonObject> m_plugins;

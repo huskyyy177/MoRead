@@ -1,67 +1,143 @@
-墨阅 MoRead 1.3.0 功能专项记录
-Windows 11 x64 · MSVC 2022 · Qt 6.8.3 · Release
-2026-12-24 至 2026-12-25
+墨阅 MoRead 1.6.0 专项验证记录
+2026-12-27 至 2026-12-28　Windows 11 x64　MSVC 2022　Qt 6.8.3　Release
 
-记录按不同场景整理。Qt 界面使用隔离书库、离屏平台和软件绘制。以下结果覆盖已执行的专项场景，
-不代表全套回归、全部文件格式、所有证书或所有机器均通过。
+一、如何理解结果
 
-一、扫描文档与搜索
+本轮在开发过程中按新增场景执行，不重复运行同一用例。以下计数不含
+初始化、清理及重复诊断。各条结果属于当时的构建，未对最终构建做全量回归。
 
-  · tests/test_ocr.cpp
-    printedBilingualPage 识别中英混排的标题和段落，检查英文词框及坐标到光标的映射。
-    scannedTextbookToShelfAndAnnotation 将无字扫描页和原生正文放在同一文件中，检查选字、
-    复制、离线释义、全文检索和标准高亮坐标。清除识别记录后原生正文仍可检索。
-    libraryScanIncludesImageOnlyDjvu 在纯图片 DjVu 中识别「森林」和 river，并从书库跳回原页。
-    printedFolioOverScannedParagraph 页码 Page 4 of 28 不再遮蔽扫描正文。完整读出两行英文，
-    选取 the northern slopes，写回下划线，当前视图和全库搜索保留结果。
-    searchableCopyKeepsNativeTextAndImages 检查新副本里的中英文、坐标和原始图像，
-    并确认混合文档中原有的文字页没有被覆盖或重复写入。
-  · 竖排印刷样页的三列汉字顺序与字框正确。用例后续选择曾误把页码作为视图偏移，已改正。
-    另一个写回场景曾在重新打开 PDF 之前载入 OCR，导致当前窗口文字层丢失，已修复。
-    独立的三页海岸样书在第二页高亮 Wetlands，写回后停留在原页，仍可查词和检索。
-  · 另用两页带裁剪框的文档，其中一页旋转 90°。pypdf 可读到导出正文，并保留原便笺的
-    作者、日期、名称、内容和链接动作。MuPDF 逐页渲染与原扫描图像一致，词框位置符合预期。
-  · tests/test_formats.cpp 的 comicDialogueAndEpubIllustration 覆盖 CB7 选中 lighthouse、
-    EPUB 插图 glacier 的命中与跳转。另用 RAR 漫画 Estuary.cbr 读取中英对白并查词 island。
-    删除本书 OCR 后，另一本书的检索项保留。局部框选识别只给预览。
+  Qt 与 C++          38 项，30 项通过，8 项初次失败
+  Python 文档组件    26 项，23 项通过，2 项断言失败，1 项执行错误
+  合计               64 项，53 项通过，11 项已调整但未复测
 
-二、词典、翻译与界面
+完整 Release 目标已构建，英文资源 3,005 项已编译。Windows 完整配置
+登记了 21 个 CTest 项目。已核对登记与可用性，未运行全部 21 个项目。
+样本清单现有 13 份文档、11 类格式。只核对清单不会产生兼容性通过结论。
+另有中文 FB2 样本探针和扩展 SDK 的新建、预览操作，未计入上述 64 项。
 
-  · tests/test_study.cpp 的词典、偏好保存、分屏联动、网络返回解析和本机 HTTP 场景通过。
-    检查过带引号、断词、变形、中文反查、词典优先级以及未命中提示。
-  · 在应用内用 OPUS-MT 完成本地双向翻译，含从扫描件上选取的英文。LibreTranslate 的 POST
-    请求和返回用本机模拟接口核对。当前网络下 Google 出现重定向或限流，MyMemory 返回 429。
-    自动切换后的本机翻译正常。未取得两个公共服务在当前网络下的正常译文。
-  · 实际查看了展开及图标式书架、查词及翻译、缓存、OCR、PDF 回复列表、对象编辑器、
-    820 × 480 识别面板和分屏。已修复分屏收起抽屉时软件绘制残影。
+二、通过的 Qt 与 C++ 场景
 
-三、PDF 工具
+文档检查、视觉复核及权限
+  exactConfirmationPreservesSignsAndDecimals
+  batchVisualReviewAndPressTargets
+  pixelRisksCoverNonMatchingObjects
+  catalogLedgerAndFilteredReport
+  followPromptAcrossTextSections
+  navigateBetweenTiledMasksAndText
+  originalPixelsAlongsideSameColorText
+  isolatedReportRejectsOrdinaryField
+  recipientProbeDeclinesOrdinaryPaperAndExtraction
+  accessibleReadingWithCopyRestricted
 
-  · tests/test_pdf.cpp 的 interopStampThreadAndForms 读取独立工具生成的六条批注、两项关联对象
-    及四个表单。核对印章及其外观、两级回复、弹窗、附件与手写，填写字段后保留原记录。
-    另通过 pypdf 查看导出的多选字段、复选框及批注关系。
-  · 原件保护、撤销重做、编辑后外观保持、表单再次填写、旋转图块和图层、未保存提示、
-    标准批注新增、修改、移除及界面选中对象均有专项覆盖。PDFium 可能重建某些批注，
-    已加入独立的原始字典和资源恢复步骤。restoreAndFillEditedPdf 覆盖编辑后的复查。
-  · interactiveXfaAndDocumentActions 用本项目生成的测试文档执行表单计算，得到 87。
-    XFA 测试写入会员字段，另用 pypdf 确认数据。未执行不可信外部文档的脚本。
-  · Windows 数字签名组件已编译，未使用真实个人证书签署或执行签名验证。
+  对照数字正负号和小数、整份视觉检查、重叠对象及跨节提示词。
+  练习 PDF 的两组色块覆盖 4 个数字，另有 3 个同色数字，空框内文字可见。
+  已在界面从文字跳至两个遮挡对象再返回。局部重绘能切换异常区域，
+  不替换整页预览。普通表单字段不能当作签名字段继续处理。
+  收件人入口检验使用普通文档和拒绝路径。辅助阅读用模拟权限，
+  允许翻页，关闭鼠标及键盘选字、Ctrl+C 和 Ctrl+Insert 复制。
 
-四、其他格式与范围
+归档、排版编辑与印前
+  bilingualMetadataWithEmptyProperty
+  nativeUaKeepsAuthorFigureDescription
+  engineeringArchiveWithLayeredVectorGeometry
+  archiveStandardFontsWithSearchableLedger
+  styledWordGapsAndIndependentFooter
+  customPrintSimulationAndProfileRecovery
+  independentSpotTintsAndPageLocalSelection
+  authoredCmykStockLimitAndPrivateMetadata
 
-  · tests/test_formats.cpp 覆盖多容器 KFX、Kindle 资源、固定 EPUB 变换和图片页、
-    XPS 原生画布、分离式 DjVu 和复制导入、7z 与 ComicInfo。普通漫画和原生解码可用。
-    加密漫画未实测。没有宣称完整支持 Kindle 专有排版或动态 EPUB 脚本。
-  · tests/test_typography.cpp 另以嵌套标题与 CSS 背景场景检查固定排版的字体和定位。
-    tests/test_exchange.cpp 的目录和同步场景使用本机模拟服务。
-  · 开发期间部分早期用例暴露了 EPUB 封面计入正文、HTML 样式断言依赖标签写法、小窗控件
-    可见性、脚注翻页、图块取帧及分屏进度相互影响等问题，均已调整。以新场景核查了窄窗布局、
-    300% 平移分界和分屏显示。未整套复跑或做长期压力、Linux、macOS 和实物证书测试。
+  包括多语元数据的 PDF/A-2u、带结构和图形说明的 PDF/UA、
+  图层矢量 PDF/A-4e 及使用标准西文字体的 PDF/A-3u 专项。
+  部分归档输入已通过本地 veraPDF 检查。不能据此推广到全部输入或目标。
+  段落接排场景核对了间隔、颜色、页脚及矢量保留。
+  自定义软打样、专色及 CMYK 总墨量均用构造色样核对，未做实物印刷比对。
 
-五、Windows 绿色版
+本地研读、引用及阅读副本
+  draftReorderingAndPolicyRecovery
+  navigationFromTranslatedSectionsAndWordStyles
+  splitMergeAndUndoInCompactEditor
+  reviewConsentIsBoundToOneAnswer
+  bibliographicAmbiguityAndLocalIndices
+  jointSourcesInSeparateLanguages
+  evidenceScreenAndSnapshotInvalidation
+  separateAnchorsForAdjacentRecords
 
-  从发行目录启动 1.3.0，进程环境不包含 Qt 安装路径、开发用插件目录或 Python。
-  使用空白书库，仅开启导入时整本识别，读出 Autumn Migration 和中文正文。
-  书库可检索 autumn，词典返回 migration 释义，本机翻译返回中文。
-  导出了可搜索 PDF，随后启动 PDFium 独立进程并枚举出原始页图像对象。
-  此场景使用本机构建的未压缩发行目录，未覆盖其他 Windows 机器或旧处理器。
+  包括目录拆分合并撤销、双语导出导航和样式、一次性问答确认，
+  跨文档编号与引用歧义、相邻参考文献定位、组合依据筛查、OCR
+  严格范围和材料变化时停止联合研读。示例中找到了 36 张记录卡，
+  以及不同来源的 129 厘米、148 cm。此处没有评估一般问答准确率。
+
+阅读、封面与 WebView2
+  isolatedVectorArtAtDifferentScales
+  nativeSelectionToPublisherAndBack
+  repeatedLabelsWithIndependentFragmentIds
+  importedCoverStripsMetadataAndFlattensTransparency
+
+  包括隔离绘制矢量插图、Windows WebView2 真实选区往返、
+  同文不同元素 ID 的定位、封面缩放与透明背景合成、保留原文件、
+  去除图片备注及拒绝非图片。
+
+三、通过的 Python 文档组件场景
+
+对应 tests/test_review_workflows.py。括号中为本轮通过数。
+
+  PrintCases (2)        裁剪、替代文字、动作链和外部引用
+  FlowCases (3)         Word 模板与非正文数据、非线性章节及条件样式、标签字符
+  NativeCases (3)       图片局部清除、共享资源拒绝和多语言 XMP
+  EvidenceCases (1)     分散的邮箱地址不进入获准的扫描文字层
+  PixelExclusionCases (1)  单字符画面风险先于副本编辑排除
+  StructuredWriterCases (1)  输出 XML 结构、章节和标题次序
+  MultipleImageCases (2)   同尺寸与旋转图片、同页重复绘制资源
+  InventoryCases (2)    修订与附件声明、未列入目录的 EPUB 正文
+  CidMappingCases (1)   Identity 与已有 CID 映射流
+  RecipientScreenCases (2)  页面旋转、区域裁剪、取字和超限请求拒绝
+  EvidenceOrderCases (2)  异体选择符、混合字母、繁体及勾选顺序
+  RegionCases (2)       填充方向、重叠细线和复杂度超限
+  DetailCases (1)       旋转裁剪页的局部色块、1.4 磅微小文字和权限限制
+
+四、初次出现失败或错误且尚未复测的 11 项
+
+以下已调整实现或测试预期。其他独立场景即使通过，也未划销这些待复核项。
+
+  01  archive3bWithAuthoredMetadata
+      PDF/A-3b 的作者与元数据检查失败，调整原有 XMP 属性映射。
+  02  unicodeArchiveAndTrapping
+      PDF/A-3u 元数据存在冲突，处理重复 CreatorTool 和属性同步。
+  03  taggedArchiveWithAssociatedData
+      带附件的 PDF/A-3a 遇到 CID 字体映射规则，补充明确的映射声明。
+  04  embeddedExactAnchorAndReturn
+      内嵌阅读器离开时的返回通知不符，调整返回信号。
+  05  embeddedReturnFromReaderMenu
+      菜单返回后的快捷键状态和组件引用异常，修正引用与切换时序。
+  06  fourPageStyledContinuation
+      四页接排出现额外空格并导致段落超界，修正间距处理。
+  07  stableCommandsAndPermissionReview
+      删除书签后的返回值被误判，改为核对实际书签状态。
+  08  surveyDeviceNResumeAndReport
+      中断后恢复墨量筛查时页数未继续增长，调整按钮位置及异步等待。
+  09  PrintCases.test_print_rules_and_mixed_paints
+      ICCBased 绘制与设备 RGB 的计数预期混淆，分开记录两类。
+  10  VisionCases.test_selection_can_only_narrow_and_screen_signals_are_redacted
+      邮件地址关联吸收相邻普通文字，修正跨片段匹配。
+  11  StandardFontCases.test_western_quotes_advances_and_custom_fonts_are_unchanged
+      字形边界对象不能直接迭代，改用坐标字段。
+
+五、未覆盖的验收范围
+
+未使用真实 PFX/P12 收件人文件、真实受保护文档或外部证书服务验收。
+未执行签名信任、时间戳、哈希校验、重复解压、长时间压测、全量兼容性
+回归或其他平台实机测试。未对 PDF/X 完整合规、PDF/UA 人工可访问性、
+任意遮挡检出率、脱敏充分性、跨书引文准确率或翻译质量作保证。
+
+六、12 月 28 日收尾检查（单独记录，不计入上面的 64 项）
+
+  pdf-outline           一页 PDF 中的父子两级书签均计入目录，通过。
+  partial-companions    HTML 的样式表可读、图片缺失，返回 missing-assets。
+  external-reference    Markdown 仅引用远程图片，未误报本地资源缺失。
+  模拟探针响应          要求检查资源但响应缺少资源状态时，返回 missing-assets。
+
+新增的两个 Qt 格式用例 missingCompanionsKeepTextReadable 和
+missingEpubManifestFile 已编译并调用，未取得逐项输出，不计为通过。
+上述检查不改变第四节中 11 项的复核状态。
+
+具体使用步骤见 inspection-guide.md，优先级与功能边界见 compatibility.md。

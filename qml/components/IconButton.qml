@@ -23,6 +23,7 @@ Item {
     activeFocusOnTab: true
     Keys.onReturnPressed: if (enabled) clicked()
     Keys.onEnterPressed: if (enabled) clicked()
+    Keys.onSpacePressed: if (enabled) clicked()
 
     implicitWidth: buttonSize
     implicitHeight: buttonSize

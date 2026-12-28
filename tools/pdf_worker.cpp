@@ -1,6 +1,9 @@
 // PDFium runs in a short-lived process. The desktop opens one private pipe
 // per document. PDF JavaScript gets no file, URI, mail or submission handlers.
+#include "core/PdfProtocol.h"
+#include "pdf_paragraph.h"
 #include <fpdf_edit.h>
+#include <qt_windows.h>
 #include <fpdf_formfill.h>
 #include <fpdf_save.h>
 #include <fpdf_text.h>
@@ -17,6 +20,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QScopeGuard>
+#include <QSet>
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
@@ -41,21 +45,89 @@ QString readWide(Fetch fetch)
     return s;
 }
 
-QString extract(FPDF_PAGEOBJECT object, FPDF_TEXTPAGE text)
+QSet<FPDF_PAGEOBJECT> generatedSpaces(FPDF_TEXTPAGE text)
 {
-    return readWide([&](FPDF_WCHAR *out, unsigned long bytes) {
-        return FPDFTextObj_GetText(object, text, out, bytes);
-    });
+    // PDFium can append an inferred word separator to the first of two
+    // neighbouring objects. Ignore only such generated separators, keeping
+    // authored whitespace and all non-space Unicode characters intact.
+    QSet<FPDF_PAGEOBJECT> objects;
+    const int n=text?FPDFText_CountChars(text):0;
+    if (n>2500000) throw QStringLiteral("此页文字超过可编辑上限");
+    for (int i=1;i<n;++i) {
+        if (FPDFText_GetUnicode(text,i)!=' ' || FPDFText_IsGenerated(text,i)!=1) continue;
+        const auto before=FPDFText_GetTextObject(text,i-1);
+        const auto after=i+1<n?FPDFText_GetTextObject(text,i+1):nullptr;
+        if (before && before!=after) objects.insert(before);
+    }
+    return objects;
 }
 
+QString extract(FPDF_PAGEOBJECT object, FPDF_TEXTPAGE text, const QSet<FPDF_PAGEOBJECT> &inferred)
+{
+    auto result=readWide([&](FPDF_WCHAR *out, unsigned long bytes) {
+        return FPDFTextObj_GetText(object, text, out, bytes);
+    });
+    if (inferred.contains(object) && result.endsWith(u' ')) result.chop(1);
+    return result;
+}
+
+bool matchesText(FPDF_PAGEOBJECT object, FPDF_TEXTPAGE text, const QString &expected,
+                 const QSet<FPDF_PAGEOBJECT> &inferred)
+{
+    // Some TrueType fonts map SPACE and NBSP to one glyph. PDFium's reverse
+    // map may choose NBSP. Only accept this one visual alias, character by
+    // character, and keep the original extraction for the object inspector.
+    const auto actual=extract(object,text,inferred);
+    if (actual.size()!=expected.size()) return false;
+    for (qsizetype i=0;i<actual.size();++i)
+        if (actual[i]!=expected[i] && !(actual[i]==QChar(0xa0) && expected[i]==u' ')) return false;
+    return true;
+}
+
+void attachReadOnly(QFile &file, qint64 value)
+{
+    const auto raw = reinterpret_cast<HANDLE>(value);
+    require(GetFileType(raw) == FILE_TYPE_DISK, "无效的只读文档句柄");
+    const auto fd = _open_osfhandle(value, _O_RDONLY | _O_BINARY);
+    require(fd >= 0, "无法接收文档");
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        _close(fd);
+        throw QString("无法打开只读文档");
+    }
+}
+
+void reply(const Obj &object)
+{
+    const auto json = QJsonDocument(object).toJson(QJsonDocument::Compact);
+    if (json.size() >= mread::pdfipc::maxReply || std::fwrite(json.data(), 1, json.size(), stdout) != size_t(json.size())
+        || std::fputc('\n', stdout) == EOF) std::_Exit(2);
+}
+
+// Only the broker owns a writable file. Stream bounded chunks over the
+// session pipe. No destination, file selector or path is accepted here.
 struct Writer : FPDF_FILEWRITE {
-    QFile out;
-    explicit Writer(const QString &name) : out(name) {
+    QByteArray pending;
+    const int request;
+    explicit Writer(int id) : request(id) {
         version = 1;
+        pending.reserve(mread::pdfipc::blockSize);
         WriteBlock = [](FPDF_FILEWRITE *w, const void *block, unsigned long n) -> int {
-            return static_cast<Writer *>(w)->out.write(static_cast<const char *>(block), n) == n;
+            auto *self = static_cast<Writer *>(w);
+            const auto *src = static_cast<const char *>(block);
+            while (n) {
+                const auto len = qMin<qsizetype>(n, mread::pdfipc::blockSize - self->pending.size());
+                self->pending.append(src, len);
+                src += len;
+                n -= static_cast<unsigned long>(len);
+                if (self->pending.size() == mread::pdfipc::blockSize) self->flush();
+            }
+            return 1;
         };
-        require(out.open(QIODevice::WriteOnly | QIODevice::NewOnly), "无法创建 PDF 暂存文件");
+    }
+    void flush() {
+        if (pending.isEmpty()) return;
+        reply(Obj{{"id", request}, {"block", QString::fromLatin1(pending.toBase64())}});
+        pending.resize(0);
     }
 };
 
@@ -63,6 +135,7 @@ struct Session : FPDF_FORMFILLINFO {
     IPDF_JSPLATFORM js{};
     FPDF_FILEACCESS fileApi{};
     QFile input;
+    QMap<int, QByteArray> assets;
     QByteArray password;
     FPDF_DOCUMENT doc = nullptr;
     FPDF_FORMHANDLE form = nullptr, preview = nullptr;
@@ -184,8 +257,8 @@ struct Session : FPDF_FORMFILLINFO {
     }
     void open(const Obj &arg) {
         require(!input.isOpen(), "已有打开的文档");
-        input.setFileName(arg["source"].toString());
-        require(input.open(QFile::ReadOnly) && input.size() > 0 && input.size() <= 0xffffffffLL, "文件不可读或大于 4 GiB");
+        attachReadOnly(input, arg["input"].toInteger());
+        require(input.size() > 0 && input.size() <= 0xffffffffLL, "文件不可读或大于 4 GiB");
         fileApi.m_FileLen = static_cast<unsigned long>(input.size());
         password = arg["password"].toString().toUtf8();
         current = arg["page"].toInt();
@@ -207,6 +280,7 @@ struct Session : FPDF_FORMFILLINFO {
         auto text = copyText ? FPDFText_LoadPage(p) : nullptr;
         auto release = qScopeGuard([&] { if (text) FPDFText_ClosePage(text); });
         QJsonArray rows;
+        const auto inferred=generatedSpaces(text);
         qsizetype chars = 0;
         for (int i = 0; i < n; ++i) {
             auto obj = FPDFPage_GetObject(p, i);
@@ -219,7 +293,7 @@ struct Session : FPDF_FORMFILLINFO {
             Obj row{{"index", i}, {"type", type}, {"x", qMin(x, u) / double(imgW)}, {"y", qMin(y, v) / double(imgH)},
                     {"w", std::abs(double(x) - u) / imgW}, {"h", std::abs(double(y) - v) / imgH}};
             if (type == FPDF_PAGEOBJ_TEXT) {
-                const auto str = text ? extract(obj, text) : QString();
+                const auto str = text ? extract(obj, text, inferred) : QString();
                 chars += str.size();
                 require(chars < 2000000, "此页文字超过可编辑上限");
                 row["text"] = str;
@@ -227,7 +301,17 @@ struct Session : FPDF_FORMFILLINFO {
                 if (FPDFTextObj_GetFontSize(obj, &size)) row["size"] = size;
                 char name[256]{};
                 auto font = FPDFTextObj_GetFont(obj);
-                if (font && FPDFFont_GetBaseFontName(font, name, sizeof(name)) > 0) row["font"] = QString::fromLatin1(name);
+                if (font) {
+                    const auto len=FPDFFont_GetBaseFontName(font,name,sizeof(name));
+                    if (len>0 && len<=sizeof(name)) {
+                        const auto face=QString::fromLatin1(name);
+                        row["font"]=face;
+                        row["subset"]=face.size()>7 && face.at(6)==u'+' &&
+                            std::all_of(face.cbegin(),face.cbegin()+6,[](QChar c){return c>=u'A' && c<=u'Z';});
+                    }
+                    const int embedded=FPDFFont_GetIsEmbedded(font);
+                    if (embedded>=0) row["embedded"]=embedded==1;
+                }
             } else if (type == FPDF_PAGEOBJ_FORM) row["children"] = FPDFFormObj_CountObjects(obj);
             unsigned r, g, b, a;
             if (FPDFPageObj_GetFillColor(obj, &r, &g, &b, &a)) row["color"] = QColor(r, g, b).name();
@@ -270,7 +354,25 @@ struct Session : FPDF_FORMFILLINFO {
         const auto width = FPDF_GetPageWidth(p);
         const auto height = FPDF_GetPageHeight(p);
         bool checkText = false;
-        if (op == "delete") {
+        if (op == "paragraph") {
+            require(copyText && type == FPDF_PAGEOBJ_TEXT, "无法编辑该文字对象");
+            const auto replacement=arg.contains("assetId") ?
+                paragraph::embeddedFont(doc,assets.value(arg["assetId"].toInt())) : nullptr;
+            const auto closeFont=qScopeGuard([&] { if (replacement) FPDFFont_Close(replacement); });
+            const auto lines=paragraph::replace(doc,p,arg,replacement,[&](int offset){return load(current+offset);});
+            for (int which=0;which<=lines.last().page;++which) {
+                const auto output=load(current+which);
+                require(FPDFPage_GenerateContent(output), "无法生成新的页面内容");
+                const auto text = FPDFText_LoadPage(output);
+                const auto release = qScopeGuard([&] { if (text) FPDFText_ClosePage(text); });
+                const auto inferred=generatedSpaces(text);
+                for (const auto &line : lines) if (line.page==which)
+                    require(text && line.object && matchesText(line.object,text,line.contents,inferred),
+                            "所选字体无法完整表示段落，已保留原文");
+            }
+            selected = index;
+            return;
+        } else if (op == "delete") {
             require(FPDFPage_RemoveObject(p, obj), "无法移除此对象");
             FPDFPageObj_Destroy(obj);
             obj = nullptr;
@@ -280,15 +382,10 @@ struct Session : FPDF_FORMFILLINFO {
             require(!content.isEmpty() && content.size() <= 16384 && !content.contains(QChar::Null)
                     && !content.contains('\n') && !content.contains('\r'), "请输入一行文字");
             if (add) {
-                if (arg["fontFile"].toString().isEmpty()) {
+                if (!arg.contains("assetId")) {
                     obj = FPDFPageObj_NewTextObj(doc, "Helvetica", size);
                 } else {
-                    QFile file(arg["fontFile"].toString());
-                    require(file.open(QFile::ReadOnly) && file.size() <= 32*1024*1024, "无法读取 TrueType 字体");
-                    const auto bytes = file.readAll();
-                    auto font = FPDFText_LoadFont(doc, reinterpret_cast<const uint8_t *>(bytes.data()),
-                                                 uint32_t(bytes.size()), FPDF_FONT_TRUETYPE, 1);
-                    require(font, "此字体不支持嵌入，请选择有授权的 TTF 字体");
+                    const auto font=paragraph::embeddedFont(doc,assets.value(arg["assetId"].toInt()));
                     obj = FPDFPageObj_CreateTextObj(doc, font, size);
                     FPDFFont_Close(font);
                 }
@@ -303,7 +400,10 @@ struct Session : FPDF_FORMFILLINFO {
             checkText = true;
         } else if (op == "image" || op == "addImage") {
             require(add || type == FPDF_PAGEOBJ_IMAGE, "请选择图片对象");
-            QImageReader reader(arg["file"].toString());
+            QBuffer source;
+            source.setData(assets.value(arg["assetId"].toInt()));
+            source.open(QIODevice::ReadOnly);
+            QImageReader reader(&source);
             reader.setAutoTransform(true);
             const auto dim = reader.size();
             require(dim.isValid() && qint64(dim.width()) * dim.height() <= 32000000, "图片无法打开或超过 3200 万像素");
@@ -355,7 +455,7 @@ struct Session : FPDF_FORMFILLINFO {
         if (checkText) {
             auto text = FPDFText_LoadPage(p);
             auto release = qScopeGuard([&] { if (text) FPDFText_ClosePage(text); });
-            require(text && extract(obj, text) == content,
+            require(text && matchesText(obj,text,content,generatedSpaces(text)),
                     "字体缺少所需字符或编码不兼容。可添加文字并选择支持这些字符的 TTF 字体。");
         }
         selected = index;
@@ -375,11 +475,22 @@ struct Session : FPDF_FORMFILLINFO {
 
     void edit(Obj item) {
         require(!interactive && undo.size() < 250, "本次编辑已达上限，请导出后继续");
+        if (item.contains("asset")) {
+            QFile file;
+            attachReadOnly(file, item.take("asset").toInteger());
+            require(file.size() > 0 && file.size() <= (64 << 20), "无法读取素材");
+            const auto value = file.readAll();
+            require(value.size() == file.size(), "素材读取不完整");
+            const auto id = item["id"].toInt();
+            assets.insert(id, value);
+            item["assetId"] = id;
+        }
         item["page"] = current;
         try { apply(item); }
-        catch (const QString &) { restore(); throw; }
+        catch (const QString &) { assets.remove(item["id"].toInt()); restore(); throw; }
         if (savedAt > undo.size()) savedAt = -1;
         undo.append(item);
+        for (const auto &entry:std::as_const(redo)) assets.remove(entry["id"].toInt());
         redo.clear();
     }
 
@@ -438,11 +549,11 @@ struct Session : FPDF_FORMFILLINFO {
         auto free = qScopeGuard([&] { FPDFBitmap_Destroy(bm); });
         FPDF_RenderPageBitmap(bm, page(), 0, 0, imgW, imgH, 0, FPDF_ANNOT);
         if (form || preview) FPDF_FFLDraw(form ? form : preview, bm, page(), 0, 0, imgW, imgH, 0, FPDF_ANNOT);
-        QByteArray png;
-        QBuffer file(&png);
-        file.open(QIODevice::WriteOnly);
-        require(img.save(&file, "PNG"), "生成预览失败");
-        Obj result{{"image", QString::fromLatin1(png.toBase64())}, {"width", FPDF_GetPageWidth(page())},
+        // Only packed BGRX pixels cross the pipe. The UI never invokes
+        // an image decoder on bytes supplied by the document process.
+        const auto plane=QByteArray::fromRawData(reinterpret_cast<const char*>(img.constBits()),img.sizeInBytes());
+        Obj previewPixels{{"w",imgW},{"h",imgH},{"data",QString::fromLatin1(plane.toBase64())}};
+        Obj result{{"image", previewPixels}, {"width", FPDF_GetPageWidth(page())},
                    {"height", FPDF_GetPageHeight(page())}, {"page", current}, {"count", count()},
                    {"xfa", xfa}, {"interactive", interactive}, {"canUndo", !undo.empty()}, {"canRedo", !redo.empty()},
                    {"selected", selected}, {"field", field}, {"textField", isText()}, {"copyText", copyText},
@@ -472,9 +583,9 @@ struct Session : FPDF_FORMFILLINFO {
             else if (cmd == "fill") fill(arg);
             else if (cmd == "save") {
                 if (form) FORM_ForceToKillFocus(form);
-                Writer writer(arg["path"].toString());
-                require(FPDF_SaveAsCopy(doc, &writer, FPDF_INCREMENTAL) && writer.out.flush(), "生成增量副本失败");
-                writer.out.close();
+                Writer writer(arg["id"].toInt());
+                require(FPDF_SaveAsCopy(doc, &writer, FPDF_INCREMENTAL), "生成增量副本失败");
+                writer.flush();
                 return Obj{{"written", true}};
             } else if (cmd == "committed") {
                 changed = false;
@@ -490,6 +601,8 @@ struct Session : FPDF_FORMFILLINFO {
 int main(int argc, char **argv)
 {
     QCoreApplication application(argc, argv);
+    QCoreApplication::setLibraryPaths({QCoreApplication::applicationDirPath()});
+    QImageReader::setAllocationLimit(160);
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
     FPDF_LIBRARY_CONFIG config{};
@@ -500,18 +613,20 @@ int main(int argc, char **argv)
     Session session;
     QFile in;
     in.open(stdin, QFile::ReadOnly);
+    int previous = 0;
     for (;;) {
-        const auto line = in.readLine(2 * 1024 * 1024);
+        const auto line = in.readLine(mread::pdfipc::maxRequest);
         if (line.isEmpty() || !line.endsWith('\n')) break;
         const auto arg = QJsonDocument::fromJson(line).object();
-        if (arg["cmd"] == "quit") break;
+        if (!mread::pdfipc::request(arg) || arg["id"].toInt() <= previous ||
+            ((previous == 0) != (arg["cmd"] == "open"))) break;
+        previous = arg["id"].toInt();
         Obj out;
         try {
             out = session.run(arg);
         } catch (const QString &error) { out = Obj{{"error", error}}; }
-        const auto json = QJsonDocument(out).toJson(QJsonDocument::Compact);
-        std::fwrite(json.data(), 1, json.size(), stdout);
-        std::fputc('\n', stdout);
+        out["id"] = previous;
+        reply(out);
         std::fflush(stdout);
     }
     // The standalone XFA SDK calls a V8 testing-only GC during teardown.

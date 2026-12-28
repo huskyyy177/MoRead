@@ -11,9 +11,17 @@ Toast 1.0 Toast.qml
 ReaderDrawer 1.0 ReaderDrawer.qml
 WorkspaceBar 1.0 WorkspaceBar.qml
 ParallelReading 1.0 ParallelReading.qml
+PdfOrganizer 1.0 PdfOrganizer.qml
 PdfTools 1.0 PdfTools.qml
+PdfTrustPanel 1.0 PdfTrustPanel.qml
+DocumentInspection 1.0 DocumentInspection.qml
+ReadingCopyEditor 1.0 ReadingCopyEditor.qml
+PdfDifference 1.0 PdfDifference.qml
+ResearchDesk 1.0 ResearchDesk.qml
+InspectionLabels 1.0 InspectionLabels.qml
 PdfStudio 1.0 PdfStudio.qml
 OcrPanel 1.0 OcrPanel.qml
+PublicationWindow 1.0 PublicationWindow.qml
 StudyCenter 1.0 StudyCenter.qml
 CatalogCenter 1.0 CatalogCenter.qml
 AccessibleReader 1.0 AccessibleReader.qml

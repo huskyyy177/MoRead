@@ -1,4 +1,5 @@
 #include "ReaderWindowFixture.h"
+#include "core/CitationLookup.h"
 #include "core/TranslationClient.h"
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -153,6 +154,39 @@ private slots:
         QVERIFY(library->preferences().value(QStringLiteral("prefetch")).toBool());
     }
 
+    void localTranslationBatches()
+    {
+        if (!TranslationClient::localAvailable()) QSKIP("Optional local models absent");
+        const auto source = QStringLiteral(
+            "We walked along the beach early this morning. The children found small shells on the sand. "
+            "A flock of birds was flying over the water. At noon we returned to the hotel for lunch. "
+            "We took a long walk through a garden, then we went to the station. "
+            "The train was late because of a storm in the mountains. We bought books in the station. "
+            "In the afternoon we visited a museum and studied the history of this city. "
+            "In the evening we took a bus to the university.\n"
+            "Our friends at the university are studying mathematics. They have many books about geometry. "
+            "We borrowed a book about the history of science. It was a wonderful day.");
+        TranslationClient client;
+        QSignalSpy translated(&client, &TranslationClient::finished);
+        QSignalSpy progress(&client, &TranslationClient::progress);
+        const QVariantMap prefs{{QStringLiteral("translationService"),QStringLiteral("local")}};
+        client.start(QStringLiteral("Do not translate this cancelled request."), prefs);
+        client.cancel();
+        client.start(source, prefs);
+        QTRY_COMPARE_WITH_TIMEOUT(translated.size(), 1, 40000);
+        const auto result = translated.takeFirst();
+        const auto text = result.at(0).toString();
+        QVERIFY2(result.at(2).toBool(), qPrintable(text));
+        const auto position = text.indexOf(QStringLiteral("大学"));
+        QVERIFY2(position > 0 && text.indexOf(QStringLiteral("科学")) > position, qPrintable(text));
+        QVERIFY(progress.size() >= 4);
+        client.start(QStringLiteral("今天天气很好，我们一起去图书馆看书。"),prefs);
+        QTRY_COMPARE_WITH_TIMEOUT(translated.size(), 1, 30000);
+        const auto answer = translated.takeFirst();
+        QVERIFY2(answer.at(2).toBool() && answer.at(0).toString().contains(QStringLiteral("library"),Qt::CaseInsensitive),
+                 qPrintable(answer.at(0).toString()));
+    }
+
     void servicePayloadsAndLocalEndpoint()
     {
         QString problem;
@@ -203,6 +237,52 @@ private slots:
         QVERIFY(!reader->allowNetwork());
         reader->closeLookup();
         library->resetPreferences();
+    }
+
+    void explicitAutoDoiConsent()
+    {
+        const auto key = QStringLiteral("autoDoi");
+        QVERIFY(library->preferences().contains(key));
+        QVERIFY(!library->preferences().value(key).toBool());
+        QVERIFY(library->setPreference(key, true));
+        QVERIFY(library->preferences().value(key).toBool());
+        QVERIFY(!library->preferences().value(QStringLiteral("allowLookup")).toBool());
+        library->resetPreferences();
+        QVERIFY(!library->preferences().value(key).toBool());
+    }
+
+    void previewCrossrefAndExport()
+    {
+        const auto doi = QStringLiteral("10.1234/abc(2)");
+        QCOMPARE(CitationLookup::findDoi(QStringLiteral("See (https://doi.org/10.1234/abc(2)).")), doi);
+        QVERIFY(CitationLookup::findDoi(QStringLiteral("10.1/xx")).isEmpty());
+        const auto body = QByteArray(R"data({"status":"ok","message":{"DOI":"10.1234/abc(2)","title":["<i>A</i> &amp; B"],
+            "author":[{"given":"J.","family":"Smith"},{"name":"Study Group"}],"published-online":{"date-parts":[[2025]]},
+            "container-title":["Journal"],"type":"journal-article","page":"4-10","volume":"9","issue":"1"}})data");
+        auto results = CitationLookup::parse(body,doi);
+        QCOMPARE(results.size(),1);
+        const auto row = results.front().toMap();
+        QCOMPARE(row.value(QStringLiteral("title")).toString(),QStringLiteral("A & B"));
+        QCOMPARE(row.value(QStringLiteral("year")).toString(),QStringLiteral("2025"));
+        QCOMPARE(row.value(QStringLiteral("author")).toString(),QStringLiteral("J. Smith; Study Group"));
+        QVERIFY(CitationLookup::parse(body,QStringLiteral("10.1234/other")).isEmpty());
+        const auto article = QJsonDocument::fromJson(body).object().value(QStringLiteral("message"));
+        QJsonArray items;
+        for (int i=0; i<8; ++i) {
+            auto work = article.toObject();
+            work.insert(QStringLiteral("DOI"),QStringLiteral("10.1234/test-%1").arg(i));
+            items.append(work);
+        }
+        const QJsonObject list{{QStringLiteral("status"),QStringLiteral("ok")},
+            {QStringLiteral("message"),QJsonObject{{QStringLiteral("items"),items}}}};
+        QCOMPARE(CitationLookup::parse(QJsonDocument(list).toJson()).size(),5);
+        const auto id = QStringLiteral("book");
+        QVERIFY(library->saveCitation(id,row));
+        QCOMPARE(library->getBook(id).value(QStringLiteral("title")).toString(),QStringLiteral("植物图鉴"));
+        const auto csl = QJsonDocument::fromJson(readFile(library->exportCitations({id},QStringLiteral("csl")))).array().at(0).toObject();
+        QCOMPARE(csl.value(QStringLiteral("title")).toString(),QStringLiteral("A & B"));
+        QCOMPARE(csl.value(QStringLiteral("author")).toArray().size(),2);
+        QVERIFY(library->saveCitation(id,{}));
     }
 
     void citationsAndFiltering()

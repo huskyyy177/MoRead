@@ -14,7 +14,7 @@ Item {
     property int progressPercent: 0
     property bool started: false
     property bool favorite: false
-    property string lastReadText: "尚未阅读"
+    property string lastReadText: qsTranslate("MoRead", "尚未阅读")
     property int bookmarkCount: 0
     property int wordCount: 0
     property bool missing: false
@@ -23,20 +23,51 @@ Item {
     signal selectionRequested(string id)
     property bool linkMode: false
     readonly property bool hovered: hoverHandler.hovered
-    readonly property string readAction: missing ? "重新定位原文件…" : progress >= 1 ? "打开图书"
-                                               : started ? "继续阅读" : "开始阅读"
+    readonly property string readAction: missing ? qsTranslate("MoRead", "重新定位原文件…") : progress >= 1 ? qsTranslate("MoRead", "打开图书")
+                                               : started ? qsTranslate("MoRead", "继续阅读") : qsTranslate("MoRead", "开始阅读")
 
     signal openRequested(string id)
     signal favoriteRequested(string id)
     signal revealRequested(string id)
     signal removeRequested(string id)
     signal editRequested(string id)
+    signal inspectionRequested(string id)
     signal organizeRequested(string id)
     signal coverRequested(string id)
     signal newWindowRequested(string id)
 
     width: 206
     height: 360
+
+    activeFocusOnTab: true
+    Accessible.role: Accessible.ListItem
+    Accessible.name: [title, author, formatLabel, started ? progressPercent + "%" : lastReadText].filter(Boolean).join(" · ")
+    Accessible.description: readAction + " · " + qsTranslate("MoRead", "按菜单键打开图书操作")
+    Accessible.selectable: selectionMode
+    Accessible.selected: selected
+    Accessible.onPressAction: activate()
+    function activate() {
+        if (selectionMode) selectionRequested(bookId)
+        else openRequested(bookId)
+    }
+    Keys.onReturnPressed: activate()
+    Keys.onEnterPressed: activate()
+    Keys.onSpacePressed: activate()
+    Keys.onMenuPressed: if (!selectionMode) bookMenu.popup(root, width / 2, height / 2)
+    Keys.onPressed: event => {
+        if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier) && !selectionMode) {
+            bookMenu.popup(root, width / 2, height / 2)
+            event.accepted = true
+        }
+    }
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -2
+        color: "transparent"
+        border.width: root.activeFocus ? 2 : 0
+        border.color: Theme.accent
+        radius: 12
+    }
 
     // HoverHandler keeps the hover state alive while the cursor is over the
     // favourite / more buttons (a MouseArea underneath would otherwise lose it).
@@ -130,7 +161,7 @@ Item {
             Text {
                 id: badgeText
                 anchors.centerIn: parent
-                text: root.missing ? "文件丢失" : "引用原文件"
+                text: root.missing ? qsTranslate("MoRead", "文件丢失") : qsTranslate("MoRead", "引用原文件")
                 color: "#FBF6EA"
                 font.family: Theme.uiFont
                 font.pixelSize: 9
@@ -141,7 +172,15 @@ Item {
         // Favorite quick toggle.
         Rectangle {
             id: favBtn
-            visible: !root.selectionMode && (root.favorite || root.hovered)
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: (root.favorite ? qsTranslate("MoRead", "取消收藏") : qsTranslate("MoRead", "加入收藏")) + " · " + root.title
+            Accessible.onPressAction: root.favoriteRequested(root.bookId)
+            Keys.onReturnPressed: root.favoriteRequested(root.bookId)
+            Keys.onSpacePressed: root.favoriteRequested(root.bookId)
+            border.width: activeFocus ? 2 : 0
+            border.color: Theme.gold
+            visible: !root.selectionMode && (root.favorite || root.hovered || root.activeFocus || activeFocus || moreBtn.activeFocus)
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: 8
@@ -168,7 +207,15 @@ Item {
         // More actions.
         Rectangle {
             id: moreBtn
-            visible: root.hovered && !root.selectionMode
+            visible: (root.hovered || activeFocus || root.activeFocus || favBtn.activeFocus) && !root.selectionMode
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTranslate("MoRead", "更多") + " · " + root.title
+            Accessible.onPressAction: bookMenu.popup(moreBtn, 0, height + 4)
+            Keys.onReturnPressed: bookMenu.popup(moreBtn, 0, height + 4)
+            Keys.onSpacePressed: bookMenu.popup(moreBtn, 0, height + 4)
+            border.width: activeFocus ? 2 : 0
+            border.color: Theme.gold
             anchors.right: parent.right
             anchors.top: favBtn.bottom
             anchors.topMargin: 6
@@ -199,7 +246,7 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 16
-            width: root.missing ? 146 : 96
+            width: Math.min(coverWrap.width - 6, Math.max(102, content.implicitWidth + 22))
             height: 32
             radius: 16
             color: "#ED173C31"
@@ -207,6 +254,7 @@ Item {
             border.color: "#55FFFFFF"
             Behavior on opacity { NumberAnimation { duration: 140 } }
             Row {
+                id: content
                 anchors.centerIn: parent
                 spacing: 6
                 Icon { name: "book_open"; size: 15; color: "#FBF6EA"; anchors.verticalCenter: parent.verticalCenter }
@@ -297,45 +345,52 @@ Item {
     }
     Action {
         id: actFavorite
-        text: root.favorite ? "取消收藏" : "加入收藏"
+        text: root.favorite ? qsTranslate("MoRead", "取消收藏") : qsTranslate("MoRead", "加入收藏")
         property string iconName: "star"
         onTriggered: root.favoriteRequested(root.bookId)
     }
     Action {
+        id: actInspect
+        enabled: !root.missing
+        text: qsTranslate("MoRead", "文档检查…")
+        property string iconName: "scan_text"
+        onTriggered: root.inspectionRequested(root.bookId)
+    }
+    Action {
         id: actEdit
-        text: "编辑书籍信息…"
+        text: qsTranslate("MoRead", "编辑书籍信息…")
         property string iconName: "file_text"
         onTriggered: root.editRequested(root.bookId)
     }
     Action {
         id: actOrganize
-        text: "分类与标签…"
+        text: qsTranslate("MoRead", "分类与标签…")
         property string iconName: "layers"
         onTriggered: root.organizeRequested(root.bookId)
     }
     Action {
         id: actCover
-        text: "更换封面…"
+        text: qsTranslate("MoRead", "更换封面…")
         property string iconName: "eye"
         onTriggered: root.coverRequested(root.bookId)
     }
     Action {
         id: actNewWindow
         enabled: !root.missing
-        text: "在新窗口打开"
+        text: qsTranslate("MoRead", "在新窗口打开")
         property string iconName: "copy"
         onTriggered: root.newWindowRequested(root.bookId)
     }
     Action {
         id: actReveal
         enabled: !root.missing
-        text: "在文件夹中显示"
+        text: qsTranslate("MoRead", "在文件夹中显示")
         property string iconName: "folder_open"
         onTriggered: root.revealRequested(root.bookId)
     }
     Action {
         id: actRemove
-        text: "移出书架"
+        text: qsTranslate("MoRead", "移出书架")
         property string iconName: "trash"
         property bool danger: true
         onTriggered: root.removeRequested(root.bookId)
@@ -389,6 +444,7 @@ Item {
     Component.onCompleted: {
         bookMenu.addAction(actRead)
         bookMenu.addAction(actFavorite)
+        bookMenu.addAction(actInspect)
         bookMenu.addAction(actEdit)
         bookMenu.addAction(actOrganize)
         bookMenu.addAction(actCover)

@@ -1,3 +1,4 @@
+#include "core/UiText.h"
 #include "CatalogClient.h"
 #include "BookData.h"
 #include "LibraryModel.h"
@@ -71,14 +72,14 @@ void CatalogClient::remember(const QString &address, bool keep)
 {
     const QUrl url(address.trimmed());
     if (!validAddress(url) || url.hasQuery() || url.hasFragment()) {
-        message(QStringLiteral("仅能收藏不含凭据、参数和片段的 HTTP 或 HTTPS 地址"));
+        message(uiTr("仅能收藏不含凭据、参数和片段的 HTTP 或 HTTPS 地址"));
         return;
     }
     auto list = sources();
     list.removeAll(url.toString());
     if (keep) list.prepend(url.toString());
     QSettings().setValue(QStringLiteral("catalog/endpoints"), list.mid(0, 40));
-    message(keep ? QStringLiteral("已保存地址") : QStringLiteral("已移除地址"));
+    message(keep ? uiTr("已保存地址") : uiTr("已移除地址"));
 }
 
 void CatalogClient::clearReview()
@@ -100,7 +101,7 @@ void CatalogClient::cancel()
     m_reply.clear();
     m_output.reset();
     if (!m_importing) m_download.reset();
-    message(QStringLiteral("已取消请求"));
+    message(uiTr("已取消请求"));
 }
 
 void CatalogClient::reset()
@@ -123,17 +124,17 @@ bool CatalogClient::configure(const QString &address, const QString &user, const
     reset();
     const QUrl url(address.trimmed());
     if (!validAddress(url)) {
-        message(QStringLiteral("请输入完整的 HTTP 或 HTTPS 地址，账号请单独填写"));
+        message(uiTr("请输入完整的 HTTP 或 HTTPS 地址，账号请单独填写"));
         return false;
     }
     const bool local = url.host() == QStringLiteral("localhost") || url.host() == QStringLiteral("127.0.0.1")
                        || url.host() == QStringLiteral("::1");
     if ((dav || !user.isEmpty() || !password.isEmpty()) && url.scheme() != QStringLiteral("https") && !local) {
-        message(QStringLiteral("WebDAV 和账号登录需使用 HTTPS（本机回环地址除外）"));
+        message(uiTr("WebDAV 和账号登录需使用 HTTPS（本机回环地址除外）"));
         return false;
     }
     if (user.contains(QLatin1Char(':')) || (user.isEmpty() && !password.isEmpty())) {
-        message(QStringLiteral("请填写有效账号，账号中不能有冒号"));
+        message(uiTr("请填写有效账号，账号中不能有冒号"));
         return false;
     }
     if (!user.isEmpty()) m_auth = "Basic " + (user.toUtf8() + ':' + password.toUtf8()).toBase64();
@@ -148,7 +149,7 @@ void CatalogClient::request(const QByteArray &verb, const QUrl &url, const QByte
     if (busy() || !validAddress(url) || (m_origin.scheme() == QStringLiteral("https") && url.scheme() != m_origin.scheme())
         || (m_webdav && !sameOrigin(m_origin, url))) {
         if (download && !busy()) { m_output.reset(); m_download.reset(); }
-        message(QStringLiteral("地址无效、跨站 WebDAV 或连接降级，已停止请求"));
+        message(uiTr("地址无效、跨站 WebDAV 或连接降级，已停止请求"));
         return;
     }
     QNetworkRequest req(url);
@@ -172,7 +173,7 @@ void CatalogClient::request(const QByteArray &verb, const QUrl &url, const QByte
     QNetworkReply *reply;
     if (!uploadFile.isEmpty()) {
         auto source = std::make_unique<QFile>(uploadFile);
-        if (!source->open(QIODevice::ReadOnly)) { message(QStringLiteral("无法打开本地图书")); return; }
+        if (!source->open(QIODevice::ReadOnly)) { message(uiTr("无法打开本地图书")); return; }
         reply = m_manager.put(req, source.get());
         source.release()->setParent(reply);
     } else if (verb == "PUT") reply = m_manager.put(req, data);
@@ -188,10 +189,10 @@ void CatalogClient::request(const QByteArray &verb, const QUrl &url, const QByte
         if (status < 200 || status >= 300) return;
         if (download) {
             if (!m_output || m_output->pos() + block.size() > 2LL * 1024 * 1024 * 1024)
-                *failure = QStringLiteral("下载超过 2 GB 上限");
+                *failure = uiTr("下载超过 2 GB 上限");
             else if (m_output->write(block) != block.size())
-                *failure = QStringLiteral("临时目录空间不足或不可写");
-        } else if (buffer->size() + block.size() > 24 * 1024 * 1024) *failure = QStringLiteral("目录或阅读记录超过 24 MiB 上限");
+                *failure = uiTr("临时目录空间不足或不可写");
+        } else if (buffer->size() + block.size() > 24 * 1024 * 1024) *failure = uiTr("目录或阅读记录超过 24 MiB 上限");
         else *buffer += block;
         if (!failure->isEmpty() && !reply->isFinished()) reply->abort();
     };
@@ -199,7 +200,7 @@ void CatalogClient::request(const QByteArray &verb, const QUrl &url, const QByte
     connect(reply, &QNetworkReply::readyRead, this, consume);
     auto progress = [this, verb](qint64 current, qint64 total) {
         if (current < 1) return;
-        message((verb == "PUT" ? QStringLiteral("已上传 ") : QStringLiteral("已接收 ")) + formatBytes(current)
+        message((verb == "PUT" ? uiTr("已上传 ") : uiTr("已接收 ")) + formatBytes(current)
                 + (total > 0 ? QStringLiteral(" / ") + formatBytes(total) : QString()));
     };
     if (download) connect(reply, &QNetworkReply::downloadProgress, this, progress);
@@ -223,10 +224,10 @@ void CatalogClient::request(const QByteArray &verb, const QUrl &url, const QByte
             m_output.reset();
             m_download.reset();
             if (!failure->isEmpty()) message(*failure);
-            else if (status == 412) { clearReview(); message(QStringLiteral("远端文件已存在或已更改，未覆盖。请重新读取。")); }
-            else if (status == 401 || status == 403) message(QStringLiteral("服务器拒绝访问，请检查账号、授权与目录权限"));
-            else if (!redirect.isEmpty()) message(QStringLiteral("服务器返回重定向，请输入目标服务器的完整地址"));
-            else message(QStringLiteral("请求失败 %1 · %2").arg(status).arg(reply->errorString()));
+            else if (status == 412) { clearReview(); message(uiTr("远端文件已存在或已更改，未覆盖。请重新读取。")); }
+            else if (status == 401 || status == 403) message(uiTr("服务器拒绝访问，请检查账号、授权与目录权限"));
+            else if (!redirect.isEmpty()) message(uiTr("服务器返回重定向，请输入目标服务器的完整地址"));
+            else message(uiTr("请求失败 %1 · %2").arg(status).arg(reply->errorString()));
             return;
         }
         if (download && m_output) {
@@ -236,21 +237,21 @@ void CatalogClient::request(const QByteArray &verb, const QUrl &url, const QByte
                 || mime == QStringLiteral("application/json") || mime == QStringLiteral("application/problem+json")) {
                 m_output.reset();
                 m_download.reset();
-                message(QStringLiteral("服务器返回了网页或接口信息，请检查登录和下载权限"));
+                message(uiTr("服务器返回了网页或接口信息，请检查登录和下载权限"));
                 return;
             }
         }
         if (download && (!m_output || m_output->pos() < 1 || !m_output->commit())) {
             m_output.reset();
             m_download.reset();
-            message(QStringLiteral("服务器返回空文件或下载未能保存"));
+            message(uiTr("服务器返回空文件或下载未能保存"));
             return;
         }
         m_output.reset();
         done(*buffer, status, reply->rawHeader("ETag"), reply->url());
         emit changed();
     });
-    message(verb == "PUT" ? QStringLiteral("正在上传…") : QStringLiteral("正在连接…"));
+    message(verb == "PUT" ? uiTr("正在上传…") : uiTr("正在连接…"));
 }
 
 void CatalogClient::browse(const QString &address, const QString &user, const QString &password, bool dav)
@@ -272,8 +273,8 @@ void CatalogClient::browseUrl(const QUrl &url, bool push)
         else if (!push && !m_history.isEmpty() && m_history.last() == url) m_history.removeLast();
         m_url = url;
         m_items = found;
-        message(m_items.isEmpty() ? QStringLiteral("此目录没有可导入的图书或子目录")
-                                  : QStringLiteral("%1 个可用条目").arg(m_items.size()));
+        message(m_items.isEmpty() ? uiTr("此目录没有可导入的图书或子目录")
+                                  : uiTr("%1 个可用条目").arg(m_items.size()));
     });
 }
 
@@ -289,7 +290,7 @@ void CatalogClient::visit(int row, const QString &term)
     auto href = entry.value(QStringLiteral("href")).toString();
     const auto action = entry.value(QStringLiteral("action")).toString();
     if (action == QStringLiteral("search")) {
-        if (term.trimmed().isEmpty()) { message(QStringLiteral("请输入检索词")); return; }
+        if (term.trimmed().isEmpty()) { message(uiTr("请输入检索词")); return; }
         href.replace(QStringLiteral("MOREAD_SEARCH"), QString::fromLatin1(QUrl::toPercentEncoding(term.trimmed())));
     }
     const QUrl url(href);
@@ -300,16 +301,16 @@ void CatalogClient::visit(int row, const QString &term)
     auto title = LibraryStore::safeFileName(entry.value(QStringLiteral("title")).toString());
     if (!title.endsWith(QLatin1Char('.') + ext, Qt::CaseInsensitive)) title += QLatin1Char('.') + ext;
     m_download = std::make_unique<QTemporaryDir>();
-    if (!m_download->isValid()) { message(QStringLiteral("无法创建图书下载目录")); return; }
+    if (!m_download->isValid()) { message(uiTr("无法创建图书下载目录")); return; }
     const QString file = m_download->filePath(title);
     m_output = std::make_unique<QSaveFile>(file);
-    if (!m_output->open(QIODevice::WriteOnly)) { m_output.reset(); message(QStringLiteral("无法创建图书文件")); return; }
+    if (!m_output->open(QIODevice::WriteOnly)) { m_output.reset(); message(uiTr("无法创建图书文件")); return; }
     request("GET", url, {}, [this, file](const QByteArray &, int, const QByteArray &, const QUrl &) {
         m_importing = true;
         if (!m_library->startImport({QUrl::fromLocalFile(file)}, false, false)) {
             m_importing = false;
             m_download.reset();
-            message(QStringLiteral("未能启动图书导入"));
+            message(uiTr("未能启动图书导入"));
             return;
         }
         emit importing();
@@ -321,10 +322,10 @@ void CatalogClient::uploadBook(const QString &id, const QString &folder, const Q
     if (!configure(folder, user, password, true)) return;
     const auto book = m_library->getBook(id);
     const auto path = book.value(QStringLiteral("filePath")).toString();
-    if (!QFileInfo(path).isFile()) { message(QStringLiteral("图书文件不存在")); return; }
+    if (!QFileInfo(path).isFile()) { message(uiTr("图书文件不存在")); return; }
     const auto name = LibraryStore::safeFileName(book.value(QStringLiteral("title")).toString()) + QLatin1Char('.') + QFileInfo(path).suffix();
     request("PUT", fileAt(m_origin, name), {}, [this](const QByteArray &, int, const QByteArray &, const QUrl &) {
-        message(QStringLiteral("已上传图书文件"));
+        message(uiTr("已上传图书文件"));
     }, path);
 }
 
@@ -336,7 +337,7 @@ QJsonObject CatalogClient::combine(const QJsonObject &local, const QJsonObject &
     for (const auto name : {"schema", "format", "title", "bytes"}) {
         const auto key = QString::fromLatin1(name);
         if (!local.contains(key) || local.value(key) != remote.value(key)) {
-            *error = QStringLiteral("远端记录与本书的标题、格式、大小或版本不一致，已停止合并");
+            *error = uiTr("远端记录与本书的标题、格式、大小或版本不一致，已停止合并");
             return {};
         }
     }
@@ -349,7 +350,7 @@ QJsonObject CatalogClient::combine(const QJsonObject &local, const QJsonObject &
     if (ratio < 0 || ratio > 1 || fraction < 0 || fraction > 1 || chapter < 0 || chapter > 10000000
         || from.value(QStringLiteral("opened")).toInteger(-1) < 0
         || !remote.value(QStringLiteral("annotations")).isArray() || !remote.value(QStringLiteral("bookmarks")).isArray()) {
-        *error = QStringLiteral("远端阅读记录不完整");
+        *error = uiTr("远端阅读记录不完整");
         return {};
     }
     if (progress == QStringLiteral("remote") || (progress == QStringLiteral("latest")
@@ -362,7 +363,7 @@ QJsonObject CatalogClient::combine(const QJsonObject &local, const QJsonObject &
         const auto mark = v.toObject();
         const auto progress = mark.value(QStringLiteral("ratio")).toDouble(-1);
         if (mark.value(QStringLiteral("chapter")).toInt(-1) < 0 || progress < 0 || progress > 1) {
-            *error = QStringLiteral("远端书签格式错误");
+            *error = uiTr("远端书签格式错误");
             return {};
         }
         const auto content = QJsonDocument(mark).toJson(QJsonDocument::Compact);
@@ -393,7 +394,7 @@ QJsonObject CatalogClient::combine(const QJsonObject &local, const QJsonObject &
                 && type != QStringLiteral("underline")) || note.value(QStringLiteral("length")).toInt(-1) < 0
             || note.value(QStringLiteral("pos")).toInt(-1) < 0 || note.value(QStringLiteral("chapter")).toInt(-1) < 0
             || note.value(QStringLiteral("pos")).toInteger() + qint64(note.value(QStringLiteral("length")).toInt()) > 1000000000) {
-            *error = QStringLiteral("远端标注格式错误");
+            *error = uiTr("远端标注格式错误");
             return {};
         }
         // A conflict copy may come back with another device's row id.
@@ -437,7 +438,7 @@ void CatalogClient::inspect(const QString &id, const QString &folder, const QStr
 {
     if (!configure(folder, user, password, true)) return;
     m_local = LibraryStore::readingSnapshot(id);
-    if (m_local.isEmpty()) { message(QStringLiteral("当前书库未找到这本书")); return; }
+    if (m_local.isEmpty()) { message(uiTr("当前书库未找到这本书")); return; }
     m_id = id;
     m_syncUrl = fileAt(m_origin, recordName(m_local));
     request("GET", m_syncUrl, {}, [this](const QByteArray &data, int status, const QByteArray &etag, const QUrl &) {
@@ -448,12 +449,12 @@ void CatalogClient::inspect(const QString &id, const QString &folder, const QStr
         const auto result = combine(m_local, m_remote, QStringLiteral("latest"), &error);
         if ((exists && m_remote.isEmpty()) || result.isEmpty()) {
             clearReview();
-            message(error.isEmpty() ? QStringLiteral("远端文件不是有效的阅读记录") : error);
+            message(error.isEmpty() ? uiTr("远端文件不是有效的阅读记录") : error);
             return;
         }
         auto summary = [](const QJsonObject &book, const QJsonObject &positionOf) {
             const auto pos = positionOf.value(QStringLiteral("position")).toObject();
-            return QStringLiteral("%1% · %2 个书签 · %3 条标注")
+            return uiTr("%1% · %2 个书签 · %3 条标注")
                    .arg(qRound(pos.value(QStringLiteral("progress")).toDouble() * 100))
                    .arg(book.value(QStringLiteral("bookmarks")).toArray().size())
                    .arg(book.value(QStringLiteral("annotations")).toArray().size());
@@ -462,11 +463,11 @@ void CatalogClient::inspect(const QString &id, const QString &folder, const QStr
         m_review = {{QStringLiteral("exists"), exists}, {QStringLiteral("writable"), write},
                     {QStringLiteral("bookId"), m_id}, {QStringLiteral("target"), m_syncUrl.toDisplayString(QUrl::RemoveQuery)},
                     {QStringLiteral("local"), summary(m_local, m_local)},
-                    {QStringLiteral("remote"), exists ? summary(m_remote, m_remote) : QStringLiteral("尚未建立记录")},
+                    {QStringLiteral("remote"), exists ? summary(m_remote, m_remote) : uiTr("尚未建立记录")},
                     {QStringLiteral("merged"), summary(result, result)},
                     {QStringLiteral("withLocalPosition"), summary(result, m_local)},
                     {QStringLiteral("withRemotePosition"), summary(result, exists ? m_remote : m_local)}};
-        message(!write ? QStringLiteral("服务器没有提供版本标识，只能合并到本机") : QStringLiteral("已读取，尚未修改任何记录"));
+        message(!write ? uiTr("服务器没有提供版本标识，只能合并到本机") : uiTr("已读取，尚未修改任何记录"));
     });
 }
 
@@ -478,25 +479,25 @@ void CatalogClient::merge(bool upload, const QString &position)
     if (result.isEmpty()) { message(error); return; }
     if (LibraryStore::readingSnapshot(m_id) != m_local) {
         clearReview();
-        message(QStringLiteral("本机记录已有更改，请重新读取"));
+        message(uiTr("本机记录已有更改，请重新读取"));
         return;
     }
     const auto apply = [this, result, upload](const QByteArray &, int, const QByteArray &, const QUrl &) {
         const bool saved = LibraryStore::applyReadingSnapshot(m_id, m_local, result);
         clearReview();
         if (!saved) {
-            message(upload ? QStringLiteral("远端已更新，本机记录变化或写入失败，请重新读取")
-                           : QStringLiteral("本机记录变化或写入失败，请重新读取"));
+            message(upload ? uiTr("远端已更新，本机记录变化或写入失败，请重新读取")
+                           : uiTr("本机记录变化或写入失败，请重新读取"));
             return;
         }
         m_library->refresh();
         emit m_library->studyChanged();
-        message(upload ? QStringLiteral("本机与远端的阅读记录已合并") : QStringLiteral("已合并到本机，远端未改动"));
+        message(upload ? uiTr("本机与远端的阅读记录已合并") : uiTr("已合并到本机，远端未改动"));
     };
     if (!upload) apply({}, 0, {}, {});
     else {
         const auto json = QJsonDocument(result).toJson(QJsonDocument::Compact);
-        if (json.size() > 24 * 1024 * 1024) { message(QStringLiteral("阅读记录超过 24 MiB 上限")); return; }
+        if (json.size() > 24 * 1024 * 1024) { message(uiTr("阅读记录超过 24 MiB 上限")); return; }
         request("PUT", m_syncUrl, json, apply);
     }
 }
