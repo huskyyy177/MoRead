@@ -6,8 +6,8 @@
 
 namespace mread {
 
-// One workspace per open book. Qt PDF remains responsible for text selection,
-// links and search. Native page geometry below uses the same top-left origin.
+// One workspace per open book. Native selection geometry uses the same
+// top-left origin as rendering. Qt PDF handles links and search.
 class PdfWorkspace final
 {
 public:
@@ -23,6 +23,7 @@ public:
     bool scan(int milliseconds = 6);
     QVariantMap properties() const;
     QVariantList objects(int page) const;
+    WordLayer selectionLayer(int page) const;
     QVariantList annotations() const;
     QVariantList associatedObjects() const;
     QVariantMap interactiveItem(int page, const QPointF &point) const;

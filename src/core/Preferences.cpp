@@ -1,5 +1,6 @@
 #include "core/UiText.h"
 #include "LibraryModel.h"
+#include "AnnotationColors.h"
 #include "LocalExtensions.h"
 #include <QHostAddress>
 #include <QSettings>
@@ -23,6 +24,9 @@ const QVariantMap defaults{
     {QStringLiteral("ocrInt8"), false},
     {QStringLiteral("uiLanguage"), QStringLiteral("zh")},
     {QStringLiteral("readerAnnouncements"), true},
+    {QStringLiteral("annotationColor"), QStringLiteral("yellow")},
+    {QStringLiteral("penColor"), QStringLiteral("blue")},
+    {QStringLiteral("recentColors"), QStringList{}},
     {QStringLiteral("thumbnailWidth"), 158},
     {QStringLiteral("marginWidth"), 366},
     {QStringLiteral("marginFont"), 15},
@@ -45,6 +49,24 @@ QString settingsKey(const QString &key)
 QVariant normalized(const QString &key, const QVariant &value)
 {
     if (!defaults.contains(key)) return {};
+#ifdef MOREAD_LITE
+    if (key == u"allowLookup" || key == u"ocrAuto" || key == u"ocrImport") return false;
+#endif
+    if (key == u"annotationColor" || key == u"penColor") {
+        const auto color = AnnotationColors::normalized(value.toString());
+        if (color.isEmpty()) return {};
+        return color;
+    }
+    if (key == u"recentColors") {
+        QStringList colors;
+        const auto items = value.toStringList();
+        for (const auto &item : items) {
+            if (AnnotationColors::isRgb(item) && !colors.contains(item, Qt::CaseInsensitive))
+                colors.append(item.toLower());
+            if (colors.size() == 8) break;
+        }
+        return colors;
+    }
     if (key == u"pageCacheMiB") return value.toInt() == 0 ? 0 : qBound(24, value.toInt(), 512);
     if (key == u"ocrCandidates") return qBound(0,value.toInt(),256);
     if (key == u"ocrDetail") return qBound(0, value.toInt(), 2);
@@ -111,7 +133,11 @@ bool LibraryModel::setPreference(const QString &key, const QVariant &value)
 
 void LibraryModel::resetPreferences()
 {
-    for (auto it = defaults.cbegin(); it != defaults.cend(); ++it) setPreference(it.key(), it.value());
+    for (auto it = defaults.cbegin(); it != defaults.cend(); ++it) {
+        if (lite() && (it.key().startsWith(u"ocr") || it.key().startsWith(u"translation") || it.key()==u"allowLookup"))
+            continue;
+        setPreference(it.key(), it.value());
+    }
 }
 
 void LibraryModel::clearPageCaches()

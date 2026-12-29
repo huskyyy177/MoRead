@@ -77,6 +77,7 @@ Popup {
         chosen = next
     }
     function status() {
+        if (desk.task === "passages") return qsTranslate("MoRead", "正在对齐文本片段…")
         if (service.busy) return service.message
         if (desk.task === "prepare") return qsTranslate("MoRead", "正在整理筛选正文…")
         if (desk.task === "combine") return qsTranslate("MoRead", "正在关联各份材料的词语和文献…")
@@ -95,6 +96,8 @@ Popup {
         question.forceActiveFocus()
     }
     onClosed: {
+        review.close()
+        evidencePopup.close()
         passagePopup.close()
         desk.stopSpeech()
         if (desk.busy) desk.cancel()
@@ -124,6 +127,7 @@ Popup {
         fileMode: Dialogs.FileDialog.SaveFile
         onAccepted: root.desk.saveReferences(String(selectedFile))
     }
+    ResearchReview { id: review; host: root }
     component LabelText: Text {
         font { family: Theme.uiFont; pixelSize: 13 }
         textFormat: Text.PlainText
@@ -168,6 +172,94 @@ Popup {
         text: root.location(entry.page,entry.document)
         icon: "file_text"
         onClicked: root.go(entry)
+    }
+    Popup {
+        id: evidencePopup
+        objectName: "researchEvidenceComparison"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(1120, parent.width-54)
+        readonly property bool brief: cards.every(item => item.text.length <= (width < 920 ? 80 : 135))
+        height: Math.min(cards.length > 2 ? (brief ? 540 : 750) : (brief ? 320 : 550), parent.height-62)
+        modal: true; focus: true; padding: 20
+        closePolicy: Popup.CloseOnEscape
+        background: Rectangle { radius: 14; color: Theme.surface; border.color: Theme.line }
+        Overlay.modal: Rectangle { color: "#98213129" }
+        readonly property var cards: root.chosen.map(i=>root.desk.results[i]).filter(item=>!!item)
+        onCardsChanged: if (visible && cards.length<2) close()
+        function measurements(text) {
+            // Verbatim numeric expressions with explicit units only. A unit
+            // match makes no assumption about time, comparability or intent.
+            const terms = text.match(/[+−-]?(?:[0-9]+(?:[.,][0-9]+)?|\.[0-9]+)\s*(?:[%％‰]|摄氏度|毫米|厘米|千米|公里|米|毫克|千克|公斤|克|毫升|升|万元|元|小时|分钟|秒|(?:mm|cm|km|m|kg|mg|g|mL|L|°C|°F|ms|s|min|h)(?![A-Za-z]))/gi)
+            return terms ? Array.from(new Set(terms)).slice(0,10).join("   ·   ") : ""
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                Title { text: qsTranslate("MoRead", "证据对照") + "  ·  " + evidencePopup.cards.length }
+                IconButton {
+                    objectName: "closeEvidenceComparison"; icon: "x"; buttonSize: 32
+                    tooltip: qsTranslate("MoRead", "关闭"); onClicked: evidencePopup.close()
+                }
+            }
+            GridLayout {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                Layout.minimumWidth: 0; Layout.minimumHeight: 0
+                columns: 2; columnSpacing: 12; rowSpacing: 12
+                Repeater {
+                    model: evidencePopup.visible ? evidencePopup.cards : []
+                    delegate: Rectangle {
+                        id: card
+                        required property var modelData
+                        required property int index
+                        Layout.fillHeight: true; Layout.fillWidth: true
+                        Layout.minimumHeight: 0; Layout.minimumWidth: 0
+                        Layout.preferredWidth: 1; Layout.preferredHeight: 1
+                        radius: 11; color: Theme.surfaceAlt
+                        ColumnLayout {
+                            anchors.fill: parent; anchors.margins: 14; spacing: 10
+                            RowLayout {
+                                Layout.fillWidth: true
+                                LabelText {
+                                    text: root.sourceName(card.modelData.document)
+                                    font.weight: Font.DemiBold; elide: Text.ElideMiddle
+                                    wrapMode: Text.NoWrap
+                                }
+                                Action {
+                                    objectName: "evidenceOrigin_" + card.index
+                                    text: root.location(card.modelData.page,card.modelData.document)
+                                    onClicked: { evidencePopup.close(); root.go(card.modelData) }
+                                }
+                            }
+                            Caption {
+                                visible: !!text
+                                text: card.modelData.sectionTitle || ""
+                                maximumLineCount: 2; elide: Text.ElideRight
+                            }
+                            ScrollView {
+                                Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 0
+                                contentWidth: availableWidth; clip: true
+                                TextArea {
+                                    text: card.modelData.text
+                                    textFormat: TextEdit.PlainText; readOnly: true; selectByMouse: true
+                                    padding: 4; wrapMode: TextEdit.Wrap
+                                    color: Theme.ink
+                                    font { family: Theme.uiFont; pixelSize: 15 }
+                                    background: Item {}
+                                }
+                            }
+                            LabelText {
+                                objectName: "evidenceNumbers_" + card.index
+                                visible: !!text; text: evidencePopup.measurements(card.modelData.text)
+                                maximumLineCount: 2; elide: Text.ElideRight
+                                font.weight: Font.DemiBold; color: Theme.accent
+                            }
+                        }
+                    }
+                }
+            }
+            Caption { text: qsTranslate("MoRead", "仅摘出部分带单位的数值。请按来源核对时间、单位和测量条件。") }
+        }
     }
     Popup {
         id: passagePopup
@@ -268,13 +360,14 @@ Popup {
             Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
             Layout.preferredHeight: 55; spacing: 6
             Repeater {
-                model: [qsTranslate("MoRead", "检索与问答"),qsTranslate("MoRead", "双语翻译"),
+                model: [(library.lite ? qsTranslate("MoRead", "关键词检索") : qsTranslate("MoRead", "检索与问答")),qsTranslate("MoRead", "双语翻译"),
                         qsTranslate("MoRead", "朗读跟踪"),qsTranslate("MoRead", "词语关系"),qsTranslate("MoRead", "文献引用"),
                         qsTranslate("MoRead", "资料集") + (root.documents.length>1 ? " · "+root.documents.length : "")]
                 Tab {
                     required property int index
                     required property string modelData
                     objectName: "researchSection_"+index
+                    visible: !library.lite || index !== 1
                     text: modelData; selected: index === root.section
                     enabled: root.ready
                     onClicked: root.section = index
@@ -320,7 +413,8 @@ Popup {
                         Layout.fillWidth: true; Layout.minimumWidth: 60
                         implicitHeight: 40; font.family: Theme.uiFont; font.pixelSize: 14
                         maximumLength: 400
-                        placeholderText: qsTranslate("MoRead", "输入问题或关键词，先查找原文依据")
+                        placeholderText: library.lite ? qsTranslate("MoRead", "请输入原文中的关键词")
+                                                      : qsTranslate("MoRead", "输入问题或关键词，先查找原文依据")
                         selectByMouse: true
                         enabled: !root.busy
                         onTextEdited: approved.checked = false
@@ -328,6 +422,7 @@ Popup {
                     }
                     ComboBox {
                         id: method
+                        visible: !library.lite
                         enabled: root.desk.semanticAvailable && !root.busy
                         Layout.preferredWidth: root.narrow ? 116 : 152
                         model: [qsTranslate("MoRead", "混合检索"),qsTranslate("MoRead", "语义检索"),qsTranslate("MoRead", "关键词")]
@@ -347,8 +442,19 @@ Popup {
                     ColumnLayout {
                         Layout.fillHeight: true; Layout.fillWidth: true; Layout.preferredWidth: 1
                         Layout.minimumWidth: 0; Layout.margins: 16; spacing: 10
-                        Title { text: qsTranslate("MoRead", "原文依据 · %1").arg(root.desk.results.length) }
-                        Caption { text: qsTranslate("MoRead", "最多显示 30 段，按相关度排序。核对片段后勾选最多 4 段供本机问答使用。") }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Title { text: qsTranslate("MoRead", "原文依据 · %1").arg(root.desk.results.length) }
+                            Action {
+                                objectName: "compareEvidence"
+                                visible: root.chosen.length>0
+                                enabled: root.chosen.length>1 && !root.busy
+                                text: qsTranslate("MoRead", "证据对照") + "  " + root.chosen.length + "/4"
+                                onClicked: evidencePopup.open()
+                            }
+                        }
+                        Caption { text: library.lite ? qsTranslate("MoRead", "勾选 2 到 4 段可并排核对出处和数值。")
+                                                   : qsTranslate("MoRead", "勾选 2 到 4 段可并排对照，也可用所选片段进行本机问答。") }
                         ListView {
                             id: matches
                             Layout.fillHeight: true; Layout.fillWidth: true
@@ -397,12 +503,13 @@ Popup {
                             Caption {
                                 visible: !matches.count; width: parent.width; anchors.centerIn: parent
                                 horizontalAlignment: Text.AlignHCenter
-                                text: !root.desk.query ? qsTranslate("MoRead", "试试用另一种语言查找同义表达") : root.status()
+                                text: !root.desk.query ? (library.lite ? qsTranslate("MoRead", "请输入原文中的关键词") : qsTranslate("MoRead", "试试用另一种语言查找同义表达")) : root.status()
                             }
                         }
                     }
-                    Rectangle { Layout.fillHeight: true; implicitWidth: 1; color: Theme.line }
+                    Rectangle { visible: !library.lite; Layout.fillHeight: true; implicitWidth: 1; color: Theme.line }
                     ColumnLayout {
+                        visible: !library.lite
                         Layout.fillHeight: true; Layout.fillWidth: true; Layout.preferredWidth: 1
                         Layout.minimumWidth: 0; Layout.margins: 18; spacing: 12
                         ColumnLayout {
@@ -874,7 +981,7 @@ Popup {
                                             visible: !!text; color: Theme.danger
                                             text: !volume.modelData.valid ? qsTranslate("MoRead", "原件已改变，请移除后重新检查")
                                                 : !volume.modelData.eligible ? qsTranslate("MoRead", "未启用 OCR 印证，已从联合研读中排除")
-                                                : volume.modelData.review ? qsTranslate("MoRead", "已提示 %1 项风险，问答前需确认依据").arg(volume.modelData.review) : ""
+                                                : volume.modelData.review ? (library.lite ? qsTranslate("MoRead", "已提示 %1 项风险，请核对依据") : qsTranslate("MoRead", "已提示 %1 项风险，问答前需确认依据")).arg(volume.modelData.review) : ""
                                         }
                                     }
                                     Action {
@@ -891,7 +998,7 @@ Popup {
                             }
                         }
                         Caption {
-                            text: qsTranslate("MoRead", "联合范围适用于检索、问答、词语和文献。翻译与朗读始终使用当前文档。")
+                            text: (library.lite ? qsTranslate("MoRead", "联合范围适用于检索、词语与文献。朗读使用当前文档。") : qsTranslate("MoRead", "联合范围适用于检索、问答、词语和文献。翻译与朗读始终使用当前文档。"))
                         }
                     }
                     ColumnLayout {
@@ -901,7 +1008,24 @@ Popup {
                         spacing: 10
                         RowLayout {
                             Layout.fillWidth: true
-                            Title { text: qsTranslate("MoRead", "文献之间的联系 · %1").arg(root.relations.length) }
+                            Title {
+                                text: qsTranslate("MoRead", "文献关联 · %1").arg(root.relations.length)
+                                wrapMode: Text.NoWrap; elide: Text.ElideRight
+                            }
+                            Action {
+                                objectName: "researchCompare"
+                                visible: root.combined
+                                enabled: !root.busy
+                                text: qsTranslate("MoRead", "正文对照")
+                                onClicked: review.present(false)
+                            }
+                            Action {
+                                objectName: "researchGraph"
+                                visible: root.combined
+                                enabled: !root.busy
+                                text: qsTranslate("MoRead", "关系图")
+                                onClicked: review.present(true)
+                            }
                             Action {
                                 visible: root.combined
                                 objectName: "researchCombinedSearch"

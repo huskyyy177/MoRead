@@ -1,5 +1,6 @@
 #include "core/UiText.h"
 #include "LocalExtensions.h"
+#include "AnnotationColors.h"
 #include "LibraryModel.h"
 #include "ReaderEngine.h"
 #include "CssLite.h"
@@ -123,8 +124,7 @@ bool validV2Action(const QJsonObject &action,QSet<QString> &ids)
     }
     if (kind==u"note" || kind==u"highlight" || kind==u"underline") {
         keys.append(u"color"_s);
-        const QStringList colors{u"yellow"_s,u"pink"_s,u"green"_s,u"blue"_s};
-        if (action.contains(u"color") && !colors.contains(action.value(u"color").toString())) return false;
+        if (action.contains(u"color") && AnnotationColors::normalized(action.value(u"color").toString()).isEmpty()) return false;
     }
     if (kind==u"style") keys.append(u"css"_s);
     if (kind==u"glossary") {
@@ -480,8 +480,8 @@ QVariantMap LocalExtensions::execute(QObject *session, const QString &command)
         return respond({}, true);
     }
     if (type == u"note" || type == u"underline" || type == u"highlight") {
-        QString color = a.value(u"color").toString();
-        if (color != u"green" && color != u"blue" && color != u"pink") color = u"yellow"_s;
+        QString color = AnnotationColors::normalized(a.value(u"color").toString());
+        if (color.isEmpty()) color = u"yellow"_s;
         if (reader->addAnnotationFromSelection(type, color, text).isEmpty()) return respond(uiTr("标注未保存。"));
         return respond(uiTr("已保存标注"), true);
     }

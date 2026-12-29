@@ -1,6 +1,7 @@
 #include "PdfReadSession.h"
 #include "ReadChannel.h"
 #include "BookData.h"
+#include "WordLayerWire.h"
 #include <QScopeGuard>
 #include <QCoreApplication>
 #include <QSettings>
@@ -234,6 +235,16 @@ bool PdfReadSession::pageText(int page,QString *text) const
     *text=reply.value(u"text"_s).toString();
     return text->size()<=2000000;
 }
+const WordLayer &PdfReadSession::selectionLayer(int page) const
+{
+    if (glyphPage!=page) {
+        glyphs = page>=0 && page<count && info.value(u"canCopy"_s).toBool()
+            ? wire::decodeWords(ask({{u"cmd"_s,u"glyphs"_s},{u"page"_s,page}})) : WordLayer{};
+        glyphPage=page;
+    }
+    return glyphs;
+}
+
 ReadSelection PdfReadSession::getAllText(int page) const
 {
     if (page<0 || page>=count) return {};
@@ -302,7 +313,8 @@ bool PdfReadSession::setLayer(int index,bool enabled)
 {
     const auto r=ask({{u"cmd"_s,u"layer"_s},{u"index"_s,index},{u"enabled"_s,enabled}});
     update(r);
-    textPage=-1;
+    textPage=glyphPage=-1;
+    glyphs={};
     return r.value(u"ok"_s).toBool();
 }
 bool PdfReadSession::setField(int page,int number,const QString &value,QString *error)
@@ -314,7 +326,8 @@ bool PdfReadSession::setField(int page,int number,const QString &value,QString *
 }
 void PdfReadSession::trim()
 {
-    textPage=-1;
+    textPage=glyphPage=-1;
+    glyphs={};
     cached={};
     ask({{u"cmd"_s,u"trim"_s}});
 }

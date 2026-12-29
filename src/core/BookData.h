@@ -94,6 +94,7 @@ struct Chapter {
     bool separateTitle = false; // TXT heading outside the body to preserve existing text offsets
     QSharedPointer<const FixedPage> plate; // pre-paginated item inside a reflowable spine
     bool publisherFixed = false; // Preserve OPF intent even for CSS-only pages.
+    QStringList tables; // Plain tab-separated rows captured by the DOCX parser.
 };
 
 struct TocEntry {
@@ -117,7 +118,8 @@ struct WordLayer {
     int rotation = 0;
     bool corrected = false;
     QVariantList uncertain; // UTF-16 ranges and mean confidence
-    int caret(const QPointF &point, bool clamp) const;
+    int nearestSpan(const QPointF &point, const QSizeF &page, bool clamp) const;
+    int caret(const QPointF &point, bool clamp, const QSizeF &page = QSizeF(1, 1)) const;
     QList<QPolygonF> regions(int from, int to) const;
 };
 

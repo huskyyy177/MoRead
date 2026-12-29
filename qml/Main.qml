@@ -15,7 +15,8 @@ Window {
     minimumWidth: 820
     minimumHeight: 480
     visible: true
-    title: qsTranslate("MoRead", "墨阅 MoRead · 本地电子书阅读器")
+    title: library.lite ? qsTranslate("MoRead", "墨阅 MoRead Lite · 本地电子书阅读器")
+                        : qsTranslate("MoRead", "墨阅 MoRead · 本地电子书阅读器")
     color: Theme.bg
 
     property string view: "library"
@@ -337,7 +338,8 @@ Window {
             appWindow.openBook(entry.bookId)
             if (!appWindow.readerItem() || appWindow.currentBookId !== entry.bookId) return
             const pane = appWindow.readerItem()
-            if (entry.type === "margin") pane.marginOpen = true
+            if (entry.type === "structure") pane.locateStructure(entry)
+            else if (entry.type === "margin") pane.marginOpen = true
             else if (entry.id) pane.reader.goToAnnotation(entry.id)
         }
         onSearchMatchRequested: (id, query, chapter) => {

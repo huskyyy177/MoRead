@@ -1,4 +1,5 @@
 #include "read_book.h"
+#include "core/WordLayerWire.h"
 #include "core/ReadChannel.h"
 #include "core/LocalAssets.h"
 #include "core/UiText.h"
@@ -93,19 +94,11 @@ QJsonObject chapter(const Chapter &c, QVector<QByteArray> &artwork)
         {u"anchors"_s,anchors},{u"notes"_s,notes},{u"offset"_s,c.fileOffset},{u"length"_s,c.byteCount},
         {u"vertical"_s,c.vertical},{u"ltr"_s,c.verticalLtr},{u"rtl"_s,c.rightToLeft},
         {u"separate"_s,c.separateTitle},{u"publisherFixed"_s,c.publisherFixed}};
+    if (!c.tables.isEmpty()) row.insert(u"tables"_s,QJsonArray::fromStringList(c.tables));
     if (c.plate) row.insert(u"plate"_s,fixed(*c.plate,artwork));
     return row;
 }
 
-QVariantMap wordLayer(const WordLayer &words)
-{
-    QVariantList spans;
-    for (const auto &span:words.spans) {
-        const auto &b=span.box;
-        spans.append(QVariant(QVariantList{span.start,span.end,b.x(),b.y(),b.width(),b.height(),span.vertical}));
-    }
-    return {{u"text"_s,words.text},{u"rotation"_s,words.rotation},{u"spans"_s,spans},{u"blocks"_s,words.blocks}};
-}
 } // namespace
 
 QString ReadBookBackend::localPath(const QString &extension) const
@@ -292,7 +285,7 @@ QVariantMap ReadBookBackend::run(const QVariantMap &q,QImage *image,QByteArray *
     else if (cmd==u"resource") *image=decoded(book.resources.value(key),2000);
     else {
         if (page<0 || page>=book.comicPages.size()) return {};
-        if (cmd==u"words" && book.wordPage) return wordLayer(book.wordPage(page));
+        if (cmd==u"words" && book.wordPage) return wire::wordLayer(book.wordPage(page));
         if (cmd==u"geometry" && book.rasterSize) {
             const auto size=book.rasterSize(page);
             return {{u"w"_s,size.width()},{u"h"_s,size.height()}};

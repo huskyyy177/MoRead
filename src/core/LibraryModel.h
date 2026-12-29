@@ -29,6 +29,7 @@ class LibraryModel : public QAbstractListModel
 {
     Q_OBJECT
     Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY preferencesChanged)
+    Q_PROPERTY(bool lite READ lite CONSTANT)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY countChanged)
     Q_PROPERTY(int favoritesCount READ favoritesCount NOTIFY statsChanged)
@@ -56,6 +57,13 @@ class LibraryModel : public QAbstractListModel
     Q_PROPERTY(QObject* updates READ updates CONSTANT)
 
 public:
+    bool lite() const {
+#ifdef MOREAD_LITE
+        return true;
+#else
+        return false;
+#endif
+    }
     enum Roles {
         IdRole = Qt::UserRole + 1,
         TitleRole,
@@ -149,6 +157,9 @@ public:
     Q_INVOKABLE bool removeCollection(const QString &name);
     Q_INVOKABLE QVariantList searchLibrary(const QString &query);
     Q_INVOKABLE void requestSearch(const QString &query);
+    Q_INVOKABLE void requestStructures(const QString &query, const QString &kind);
+    Q_INVOKABLE void cancelStructures() { m_stopStructures.request_stop(); }
+    Q_INVOKABLE bool structureCurrent(const QVariantMap &entry) const;
     ReadingTasks &tasks() { return m_tasks; }
     Q_INVOKABLE int rebuildSearchIndexAll();
     Q_INVOKABLE int scanLibraryOcr();
@@ -185,7 +196,8 @@ public:
     QList<AnnotationRecord> annotationRecords(const QString &id) const;
     bool replaceAnnotations(const QString &id, const QStringList &removeIds,
                             const QList<AnnotationRecord> &replacements = {});
-    Q_INVOKABLE bool updateAnnotationNote(const QString &id, const QString &annotationId, const QString &note);
+    Q_INVOKABLE bool updateAnnotationNote(const QString &id, const QString &annotationId, const QString &note,
+                                          const QString &color = {});
     Q_INVOKABLE bool removeAnnotation(const QString &id, const QString &annotationId);
     Q_INVOKABLE void updateReadingState(const QString &id, double progress, int chapter, double chapterProgress,
                                         const QVariantMap &locator = {});
@@ -218,6 +230,7 @@ signals:
     void collectionsChanged();
     void errorOccurred(const QString &message);
     void searchCompleted(const QString &query, const QVariantList &entries);
+    void structuresReady(const QVariantMap &result);
 
 private:
     OcrService *m_ocr = nullptr;
@@ -245,6 +258,7 @@ private:
     QVariantMap finishBatch(const ImportBatch &batch, bool canceled);
     ReadingTasks m_tasks;
     std::stop_source m_stopQuery;
+    std::stop_source m_stopStructures;
     QVariantList describeHits(const QVariantList &hits) const;
     std::stop_source m_stopImport;
     QString m_importStatus;

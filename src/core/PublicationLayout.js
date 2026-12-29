@@ -242,13 +242,37 @@
             +"::highlight(mr-search){background:#ffe2b2;color:#402012}"
             +"::highlight(mr-active){background:#d65011;color:white}");
         const groups=paint.map(()=>new Highlight());
+        // Remove only the reader's previous colour groups. A selection can be
+        // moved, recoloured or deleted without reloading the publication.
+        for (const name of state.colourNames || []) CSS.highlights.delete(name);
+        const colours=new Map();
+        let rules="";
         let count=0;
         for (const entry of marks.slice(0,800)) {
-            if (!Array.isArray(entry) || entry.length !== 3) continue;
-            const [start,end,style]=entry;
+            if (!Array.isArray(entry) || entry.length < 3) continue;
+            const [start,end,style,rgb]=entry;
             const r=rangeFor(start,end);
-            if (r && groups[style]) { groups[style].add(r); ++count; }
+            if (!r || !Number.isInteger(style) || !groups[style]) continue;
+            let group=groups[style];
+            if (style < 6 && typeof rgb==="string" && /^#[0-9a-f]{6}$/i.test(rgb)) {
+                const name="mr-"+paint[style]+"-"+rgb.slice(1);
+                if (!colours.has(name)) {
+                    const custom=new Highlight();
+                    custom.priority=style;
+                    colours.set(name,custom);
+                    const fill=style===4 ? "" : "background-color:"+rgb+"60;";
+                    const line=style===4 || style===5 ? "text-decoration:underline 2px "+rgb+";" : "";
+                    rules+="::highlight("+name+"){"+fill+line+"}";
+                }
+                group=colours.get(name);
+            }
+            group.add(r);
+            ++count;
         }
+        if (!state.colourStyle) state.colourStyle=makeStyle("");
+        state.colourStyle.textContent=rules;
+        state.colourNames=Array.from(colours.keys());
+        for (const [name,group] of colours) CSS.highlights.set(name,group);
         for (let i=0;i<paint.length;++i) {
             groups[i].priority=i;
             CSS.highlights.set("mr-"+paint[i],groups[i]);

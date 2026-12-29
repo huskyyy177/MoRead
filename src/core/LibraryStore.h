@@ -17,6 +17,7 @@
 
 namespace mread {
 struct WordLayer;
+struct BookData;
 
 struct BookmarkRecord {
     qint64 rowId = 0;
@@ -34,7 +35,7 @@ struct BookmarkRecord {
 struct AnnotationRecord {
     QString id;
     QString type = QStringLiteral("highlight"); // highlight | underline | note | ink
-    QString color = QStringLiteral("yellow");  // yellow | green | blue | pink
+    QString color = QStringLiteral("yellow");  // named swatch or opaque #rrggbb
     QString text;
     QString note;
     int chapter = 0;
@@ -157,9 +158,11 @@ public:
     static bool retagOcrAfterReview(const QString &id, const QString &before, const QString &after);
     static bool clearOcr(const QString &id = {}, const QString &keep = {});
     static QVariantMap ocrStats();
+    static QString docxRevision(const QString &path);
+    static bool tableCurrent(const QString &id, const QString &revision, int chapter, int block, const QString &body);
     static bool rebuildSearchStream(const QString &bookId, int count,
                                     const std::function<bool(int, int &, QString &)> &read,
-                                    const QString &stamp, const QString &workerDbPath);
+                                    const QString &stamp, const QString &workerDbPath, const BookData *book = nullptr);
     static bool rebuildSearchIndex(const QString &bookId, const QList<QPair<int, QString>> &chapterTexts,
                                    const QString &stamp = {}, const QString &workerDbPath = {});
     static bool searchIndexCurrent(const QString &bookId, const QString &stamp);

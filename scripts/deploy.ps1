@@ -5,14 +5,21 @@ param(
     [string]$BuildDir = "",
     [string]$DistDir = "",
     [string]$Version = "",
-    [switch]$Zip
+    [switch]$Zip,
+    [switch]$Lite
 )
 
 $ErrorActionPreference = "Stop"
 $projectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
-if (-not $BuildDir) { $BuildDir = Join-Path $projectRoot "build" }
-if (-not $DistDir) { $DistDir = Join-Path $projectRoot "dist\MoRead" }
+if (-not $BuildDir) { $BuildDir = Join-Path $projectRoot $(if ($Lite) { "build-lite" } else { "build" }) }
 $BuildDir = (Resolve-Path -LiteralPath $BuildDir).Path
+$buildCache = Join-Path $BuildDir "CMakeCache.txt"
+$isLite = Select-String -LiteralPath $buildCache -Pattern '^MOREAD_LITE:BOOL=ON$' -Quiet
+if ($Lite -and -not $isLite) { throw "Use a Lite build directory. Run scripts\build.bat lite first." }
+$product = if ($isLite) { "MoRead-Lite" } else { "MoRead" }
+if (-not $DistDir) { $DistDir = Join-Path $projectRoot "dist\$product" }
+$shared = (Select-String -LiteralPath $buildCache -Pattern '^MOREAD_COMMON_DIR:PATH=(.+)$' | Select-Object -First 1)
+$commonDir = if ($shared) { $shared.Matches[0].Groups[1].Value } else { $BuildDir }
 $DistDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DistDir)
 $exe = Join-Path $BuildDir "MoRead.exe"
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Build MoRead.exe first." }
@@ -20,6 +27,9 @@ $binaryVersion = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
 if (-not $Version) { $Version = $binaryVersion }
 if ($Version -ne $binaryVersion -or $Version -notmatch '^\d+\.\d+\.\d+$') { throw "Check the binary version." }
 if (Test-Path -LiteralPath $DistDir) {
+    if ($isLite -and (@("ocr","translation","research") | Where-Object { Test-Path -LiteralPath (Join-Path $DistDir $_) })) {
+        throw "The chosen folder contains full-edition components. Use the separate Lite directory."
+    }
     $target = Get-Item -LiteralPath $DistDir -Force
     if (-not $target.PSIsContainer -or ($target.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Please specify a normal directory for deployment."
@@ -54,7 +64,7 @@ if (-not (Test-Path -LiteralPath $pdf)) { throw "Set QT_EXTRA for Qt PDF." }
 # Build a complete package before replacing the active executable. Staging
 # is temporary and contains no library data or copies of older releases.
 $staging = Join-Path $BuildDir ("release-" + [guid]::NewGuid().ToString("N"))
-$stage = Join-Path $staging "MoRead"
+$stage = Join-Path $staging $product
 New-Item -Path $staging -ItemType Directory | Out-Null
 try {
     New-Item -Path $stage -ItemType Directory | Out-Null
@@ -182,7 +192,7 @@ try {
         $notices = Join-Path $stage "licenses\Document"
         New-Item -ItemType Directory -Path $notices -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $from "LICENSE.txt") -Destination (Join-Path $notices "CPython.txt")
-        $packages = Join-Path $BuildDir "document\packages"
+        $packages = Join-Path $commonDir "document\packages"
         foreach ($package in Get-ChildItem -LiteralPath $packages -Directory -Filter "*.dist-info") {
             if ($package.Name -match '^(flatbuffers|networkx|numpy|onnxruntime|protobuf|pymupdf(?:_layout|4llm)|python_docx)-') { continue }
             foreach ($notice in Get-ChildItem -LiteralPath $package.FullName -Recurse -File) {
@@ -299,15 +309,23 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $stage "imageformats\qwebp.dll"))) {
         Write-Warning "WebP support is missing. Install Qt Image Formats or use -QtImageFormats."
     }
+    if ($isLite) {
+        $excluded = Get-ChildItem -LiteralPath $stage -Recurse -Force |
+            Where-Object { $_.Name -match '^(ocr|translation|research|moread_answer\.exe|moread_translate\.exe|onnxruntime.*\.dll|DirectML\.dll|ctranslate2\.dll|dnnl\.dll|model\.bin)$|\.(onnx|gguf|model)$' }
+        if ($excluded) { throw "Unexpected inference files in Lite: $($excluded.FullName -join ', ')" }
+    }
     if ($Zip) {
         foreach ($flag in @('STUDIO','OCR','TRANSLATION','COMICS','DOCUMENT','WEBVIEW','READER','RESEARCH')) {
+            if ($isLite -and $flag -in @('OCR','TRANSLATION','RESEARCH')) { continue }
             if (-not (Select-String -LiteralPath (Join-Path $BuildDir 'CMakeCache.txt') -Pattern ("^MOREAD_" + $flag + "_ENABLED:INTERNAL=ON$") -Quiet)) {
                 Write-Warning "Packaging a reduced build. Missing component: $flag"
             }
         }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $archive = Join-Path $staging "MoRead-$Version-win64.zip"
+        $archive = Join-Path $staging "$product-$Version-win64.zip"
         [IO.Compression.ZipFile]::CreateFromDirectory($stage, $archive, [IO.Compression.CompressionLevel]::Optimal, $true)
+    }
+    if ($Zip -and -not $isLite) {
         $sources = Join-Path $staging "MoRead-$Version-source.zip"
         $zipFile = [IO.Compression.ZipFile]::Open($sources, [IO.Compression.ZipArchiveMode]::Create)
         try {
@@ -360,20 +378,22 @@ try {
         if ((Get-Item -LiteralPath $releaseFolder).Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "Release folder cannot be a link."
         }
-        foreach ($package in @($archive, $sources)) {
+        $packages = @($archive)
+        if (-not $isLite) { $packages += $sources }
+        foreach ($package in $packages) {
             Copy-Item -LiteralPath $package -Destination $releaseFolder -Force
             Write-Output (Join-Path $releaseFolder (Split-Path -Leaf $package))
         }
         # Keep only the latest MoRead packages. Never touch other archives or user backups.
         foreach ($file in Get-ChildItem -LiteralPath $releaseFolder -File) {
-            if ($file.Name -match '^MoRead-(\d+\.\d+\.\d+)-(win64|source)\.zip$' -and
+            if ($file.Name -match '^MoRead-(?:Lite-)?(\d+\.\d+\.\d+)-(win64|source)\.zip$' -and
                 [version]$Matches[1] -lt [version]$Version -and
                 -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                 Remove-Item -LiteralPath $file.FullName
             }
         }
     }
-    Write-Output "MoRead $Version deployed to $DistDir"
+    Write-Output "$product $Version deployed to $DistDir"
 } finally {
     $temp = Get-Item -LiteralPath $staging -Force
     if ($temp.Parent.FullName -eq $BuildDir -and $temp.Name -match '^release-[a-f0-9]{32}$' -and

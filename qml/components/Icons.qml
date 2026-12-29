@@ -4,6 +4,7 @@ import QtQuick
 
 QtObject {
     readonly property var map: ({
+        "underline": "M5 3v7a7 7 0 0 0 14 0V3M4 21h16",
         "handwriting": "M3 18c5-3 10-13 7-15C7 1 3 17 6 18c3 1 6-7 7-6s-2 5 0 6 3-4 4-4-1 4 4 2 M3 21h18",
         "sigma": "M19 7V4H5l7 8-7 8h14v-3",
         "correct_page": "M3 8V4h4 M17 4h4v4 M3 16v4h4 M17 20h4v-4 M8 7l8 1 1 8-10 1z",

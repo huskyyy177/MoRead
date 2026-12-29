@@ -1,6 +1,7 @@
 #include "ReaderWindowFixture.h"
 #include "core/CitationLookup.h"
 #include "core/TranslationClient.h"
+#include "core/BookData.h"
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QJsonArray>
@@ -46,6 +47,68 @@ private slots:
     }
     void cleanup() { checkWindow(); }
     void cleanupTestCase() { stopWindow(); }
+
+    void structuredBookSearchAndRevision()
+    {
+        using namespace Qt::StringLiterals;
+        WordLayer sheet;
+        sheet.text=u"Height"_s;
+        sheet.blocks={QVariantMap{{u"type"_s,u"table"_s},{u"tsv"_s,u"Plot\tHeight\nA\t12.5\nB\t-2.5\nC\tno data"_s}}};
+        const auto stamp=LibraryStore::ocrRevision(dir.filePath(u"journal.txt"_s));
+        QVERIFY(LibraryStore::storeOcr(u"jour"_s,stamp,0,sheet));
+        WordLayer formula;
+        formula.text=u"Area"_s;
+        formula.blocks={QVariantMap{{u"type"_s,u"display_formula"_s},{u"latex"_s,u"A = \\pi r^2"_s}}};
+        const auto other=LibraryStore::ocrRevision(dir.filePath(u"plants.txt"_s));
+        QVERIFY(LibraryStore::storeOcr(u"book"_s,other,0,formula));
+        QSignalSpy ready(library.get(),&LibraryModel::structuresReady);
+        key(Qt::Key_K,Qt::ControlModifier);
+        QTRY_VERIFY(visual(u"toolFilter"_s) && visual(u"toolFilter"_s)->hasActiveFocus());
+        type(u"表格与公式"_s);
+        key(Qt::Key_Return);
+        QTRY_VERIFY(!ready.isEmpty());
+        QCOMPARE(ready.takeFirst().first().toMap().value(u"entries"_s).toList().size(),2);
+        click(u"structureQuery"_s);
+        type(u"height"_s);
+        QTRY_VERIFY(!ready.isEmpty());
+        const auto tables=ready.takeLast().first().toMap().value(u"entries"_s).toList();
+        QCOMPARE(tables.size(),1);
+        const auto hit=tables.first().toMap();
+        const auto columns=hit.value(u"stats"_s).toList();
+        QCOMPARE(columns.size(),1);
+        QCOMPARE(columns.first().toMap().value(u"count"_s).toInt(),2);
+        QCOMPARE(columns.first().toMap().value(u"mean"_s).toDouble(),5.);
+        QVERIFY(library->structureCurrent(hit));
+        click(u"pinStructure"_s);
+        click(u"structureQuery"_s);
+        key(Qt::Key_A,Qt::ControlModifier);
+        type(u"\\pir^2"_s);
+        QTRY_VERIFY(!ready.isEmpty());
+        const auto formulas=ready.takeLast().first().toMap().value(u"entries"_s).toList();
+        QCOMPARE(formulas.size(),1);
+        QCOMPARE(formulas.first().toMap().value(u"bookId"_s).toString(),u"book"_s);
+        QTRY_VERIFY(visual(u"pinnedStructure"_s));
+        click(u"closeStructures"_s);
+        QVERIFY(LibraryStore::clearOcr(u"jour"_s));
+        QVERIFY(!library->structureCurrent(hit));
+        QVERIFY(LibraryStore::clearOcr(u"book"_s));
+    }
+
+    void tableCellsAndRaggedRows()
+    {
+        using namespace Qt::StringLiterals;
+        TablePreview preview;
+        preview.setBody(u"time\tlevel\tunit\nA\t12.5\tm\nB\t3\nC\t\tkg"_s);
+        preview.setCompare(u"time\tlevel\tunit\nA\t11.5\tm\nB\t3\t\nC\t\tkg\nD\t4"_s);
+        QCOMPARE(preview.columnCount(),3);
+        QCOMPARE(preview.rowCount(),4);
+        QCOMPARE(preview.changedCells(),3);
+        QVERIFY(preview.data(preview.index(1,1),Qt::UserRole).toBool());
+        QCOMPARE(preview.data(preview.index(1,1),Qt::UserRole+1).toString(),u"11.5"_s);
+        QVERIFY(!preview.data(preview.index(2,2),Qt::UserRole).toBool());
+        preview.setCompare({});
+        QCOMPARE(preview.changedCells(),0);
+    }
 
     void offlineLookupAndReplacement()
     {

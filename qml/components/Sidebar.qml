@@ -15,12 +15,14 @@ Rectangle {
     readonly property bool rail: library.preferences.compactShelf
     readonly property bool narrow: width < 212
     readonly property bool shortView: height < 660
-    property bool formatsOpen: !shortView
+    property bool formatsOpen: height >= 866 || root.formatFilter !== "all"
     clip: true
     signal collectionRequested(string key)
     signal formatRequested(string key)
     signal settingsRequested()
     signal dictionaryRequested()
+    signal inspectionRequested()
+    signal studyRequested()
     color: "#EDECE3"
     readonly property color secondary: "#68776D"
     readonly property var formats: [
@@ -46,8 +48,8 @@ Rectangle {
         hoverEnabled: true
         Accessible.name: text
         Accessible.selected: current
-        ToolTip.visible: hovered && root.rail
-        ToolTip.text: text
+        ToolTip.visible: hovered && (root.rail || root.narrow)
+        ToolTip.text: Accessible.name
         ToolTip.delay: 300
         leftPadding: root.rail ? 0 : (root.narrow ? 11 : 14)
         rightPadding: leftPadding
@@ -112,7 +114,7 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: -1
                 Text { text: qsTranslate("MoRead", "墨阅"); color: Theme.ink; font { family: Theme.displayFont; pixelSize: Theme.english ? (root.narrow ? 16 : 20) : 23; weight: Font.DemiBold; letterSpacing: Theme.english ? 0 : 2 } }
-                Text { visible: !Theme.english; text: "MoRead"; color: root.secondary; font { family: Theme.uiFont; pixelSize: 11; letterSpacing: 1 } }
+                Text { visible: !Theme.english || library.lite; text: library.lite ? (Theme.english ? "Lite" : "MoRead Lite") : "MoRead"; color: root.secondary; font { family: Theme.uiFont; pixelSize: 11; letterSpacing: 1 } }
             }
             IconButton {
                 objectName: "collapseShelf"
@@ -159,13 +161,17 @@ Rectangle {
                 }
                 Rectangle { Layout.topMargin: 9; Layout.bottomMargin: 5; Layout.fillWidth: true; Layout.leftMargin: 9; Layout.rightMargin: 9; height: 1; color: "#D7DACD" }
                 AbstractButton {
+                    id: formatsHeader
                     visible: !root.rail
                     Layout.fillWidth: true
                     implicitHeight: 27
                     Accessible.name: qsTranslate("MoRead", "展开或收起格式筛选")
                     contentItem: RowLayout {
                         Text { Layout.leftMargin: 13; Layout.fillWidth: true; text: qsTranslate("MoRead", "文件格式"); color: root.secondary; font { family: Theme.uiFont; pixelSize: 12; weight: Font.Medium } }
-                        Icon { Layout.rightMargin: 13; name: root.formatsOpen ? "chevron_down" : "chevron_right"; size: 16; color: root.secondary }
+                        Icon {
+                            visible: formatsHeader.y >= flick.contentY && formatsHeader.y + formatsHeader.height <= flick.contentY + flick.height
+                            Layout.rightMargin: 13; name: root.formatsOpen ? "chevron_down" : "chevron_right"; size: 16; color: root.secondary
+                        }
                     }
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     onClicked: root.formatsOpen = !root.formatsOpen
@@ -187,8 +193,20 @@ Rectangle {
             Layout.minimumWidth: 0
             spacing: 3
             Rectangle { Layout.fillWidth: true; height: 1; color: "#D7DACD"; Layout.bottomMargin: 5 }
-            SideAction { objectName: "shelfDictionary"; glyph: "languages"; text: Theme.english ? "Dictionary" : qsTranslate("MoRead", "词典与翻译"); Accessible.name: qsTranslate("MoRead", "词典与翻译"); onClicked: root.dictionaryRequested() }
-            SideAction { objectName: "shelfSettings"; glyph: "settings_2"; text: qsTranslate("MoRead", "设置"); onClicked: root.settingsRequested() }
+            SideAction {
+                objectName: "shelfInspect"; glyph: "scan_text"
+                text: Theme.english && root.narrow ? "Inspect" : qsTranslate("MoRead", "文档检查")
+                Accessible.name: qsTranslate("MoRead", "文档检查")
+                onClicked: root.inspectionRequested()
+            }
+            SideAction {
+                objectName: "openStudy"; glyph: "book_marked"
+                text: Theme.english && root.narrow ? "Notes & refs" : qsTranslate("MoRead", "笔记与文献")
+                Accessible.name: qsTranslate("MoRead", "笔记与文献")
+                enabled: !library.loadError; onClicked: root.studyRequested()
+            }
+            SideAction { objectName: "shelfDictionary"; glyph: "languages"; text: Theme.english ? "Dictionary" : (library.lite ? qsTranslate("MoRead", "离线词典") : qsTranslate("MoRead", "词典与翻译")); Accessible.name: (library.lite ? qsTranslate("MoRead", "离线词典") : qsTranslate("MoRead", "词典与翻译")); onClicked: root.dictionaryRequested() }
+            SideAction { objectName: "startSettings"; glyph: "settings_2"; text: qsTranslate("MoRead", "设置"); onClicked: root.settingsRequested() }
             Text {
                 visible: !root.rail && root.height > 740
                 Layout.leftMargin: 13

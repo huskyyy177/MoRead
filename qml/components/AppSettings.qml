@@ -8,7 +8,7 @@ Popup {
     readonly property var prefs: library.preferences
     readonly property var services: ["auto", "google", "memory", "libre"]
     readonly property var directions: ["auto", "zh", "en"]
-    readonly property var sections: [qsTranslate("MoRead", "外观与阅读"), qsTranslate("MoRead", "查词与翻译"), qsTranslate("MoRead", "性能与缓存"), qsTranslate("MoRead", "快捷键"), qsTranslate("MoRead", "版本与数据"), qsTranslate("MoRead", "文字识别")]
+    readonly property var sections: [qsTranslate("MoRead", "外观与阅读"), (library.lite ? qsTranslate("MoRead", "离线词典") : qsTranslate("MoRead", "查词与翻译")), qsTranslate("MoRead", "性能与缓存"), qsTranslate("MoRead", "快捷键"), qsTranslate("MoRead", "版本与数据"), qsTranslate("MoRead", "文字识别")].slice(0,library.lite ? 5 : 6)
     readonly property var glyphs: ["book_open", "languages", "layers", "sliders_horizontal", "info", "scan_text"]
     property int section: 0
     property string message: ""
@@ -35,9 +35,9 @@ Popup {
         limit = host.primaryEngine.pageCacheLimitMiB()
     }
     function show(which = 0) {
-        section = which
+        section = Math.min(which, sections.length-1)
         lexicon = library.lexiconInfo()
-        ocrUsage = library.ocr.stats()
+        ocrUsage = library.lite ? ({}) : library.ocr.stats()
         confirmClear = false
         message = ""
         confirmReset = false
@@ -217,7 +217,7 @@ Popup {
                     }
                 }
                 Item { Layout.fillHeight: true }
-                Hint { Layout.leftMargin: 10; text: qsTranslate("MoRead", "墨阅  MoRead  ") + Qt.application.version }
+                Hint { Layout.leftMargin: 10; text: (library.lite ? "MoRead Lite  " : qsTranslate("MoRead", "墨阅  MoRead  ")) + Qt.application.version }
             }
         }
 
@@ -253,7 +253,7 @@ Popup {
                                 spacing: 3
                                 Layout.fillWidth: true
                                 LabelText { text: qsTranslate("MoRead", "界面语言") }
-                                Hint { text: qsTranslate("MoRead", "即时切换，不影响书籍内容或翻译方向。") }
+                                Hint { text: (library.lite ? qsTranslate("MoRead", "切换语言不会修改书籍内容。") : qsTranslate("MoRead", "即时切换，不影响书籍内容或翻译方向。")) }
                             }
                             Choice {
                                 id: language
@@ -294,43 +294,47 @@ Popup {
                         visible: panel.section === 1
                         Layout.fillWidth: true
                         spacing: 14
-                        Option { label: qsTranslate("MoRead", "查词未命中时自动联网翻译"); setting: "allowLookup"
-                            caption: qsTranslate("MoRead", "主动查词时先查本地。在边注栏也可单独翻译选区，或仅使用离线词典。") }
-                        RowLayout {
-                            LabelText { text: qsTranslate("MoRead", "翻译服务") }
-                            Choice {
-                                objectName: "translationProvider"
-                                Accessible.name: qsTranslate("MoRead", "翻译服务")
-                                model: [qsTranslate("MoRead", "自动切换"), qsTranslate("MoRead", "Google 翻译"), "MyMemory", qsTranslate("MoRead", "自建 LibreTranslate")]
-                                currentIndex: panel.services.indexOf(panel.prefs.translationService)
-                                onActivated: index => panel.set("translationService", panel.services[index])
+                        ColumnLayout {
+                            visible: !library.lite
+                            Layout.fillWidth: true; spacing: 14
+                            Option { label: qsTranslate("MoRead", "查词未命中时自动联网翻译"); setting: "allowLookup"
+                                caption: qsTranslate("MoRead", "主动查词时先查本地。在边注栏也可单独翻译选区，或仅使用离线词典。") }
+                            RowLayout {
+                                LabelText { text: qsTranslate("MoRead", "翻译服务") }
+                                Choice {
+                                    objectName: "translationProvider"
+                                    Accessible.name: qsTranslate("MoRead", "翻译服务")
+                                    model: [qsTranslate("MoRead", "自动切换"), qsTranslate("MoRead", "Google 翻译"), "MyMemory", qsTranslate("MoRead", "自建 LibreTranslate")]
+                                    currentIndex: panel.services.indexOf(panel.prefs.translationService)
+                                    onActivated: index => panel.set("translationService", panel.services[index])
+                                }
                             }
-                        }
-                        RowLayout {
-                            visible: panel.prefs.translationService === "libre"
-                            PlainInput { id: endpoint; objectName: "translationEndpoint"; placeholderText: qsTranslate("MoRead", "服务完整地址，含 /translate"); Accessible.name: placeholderText }
-                            Mini { text: qsTranslate("MoRead", "保存地址"); onClicked: if (panel.set("translationUrl", endpoint.text)) panel.message = qsTranslate("MoRead", "服务地址已保存") }
-                        }
-                        Hint {
-                            text: [qsTranslate("MoRead", "选区先发给 Google，服务不可用时再发给 MyMemory。两者均失败时尝试本机模型。"), qsTranslate("MoRead", "选区仅发给 Google 翻译。"), qsTranslate("MoRead", "选区仅发给 MyMemory，使用中英互译，免费额度有限。"), qsTranslate("MoRead", "选区仅发给已保存的自建地址。支持 HTTPS 或本机 HTTP，无需密钥的 /translate 接口。")][panel.services.indexOf(panel.prefs.translationService)] + qsTranslate("MoRead", " 请勿发送敏感文字。")
-                        }
-                        RowLayout {
-                            LabelText { text: qsTranslate("MoRead", "目标语言") }
-                            Choice {
-                                Accessible.name: qsTranslate("MoRead", "目标语言")
-                                model: [qsTranslate("MoRead", "自动 · 中英互译"), "简体中文", qsTranslate("MoRead", "英语")]
-                                currentIndex: panel.directions.indexOf(panel.prefs.translationDirection)
-                                onActivated: index => panel.set("translationDirection", panel.directions[index])
+                            RowLayout {
+                                visible: panel.prefs.translationService === "libre"
+                                PlainInput { id: endpoint; objectName: "translationEndpoint"; placeholderText: qsTranslate("MoRead", "服务完整地址，含 /translate"); Accessible.name: placeholderText }
+                                Mini { text: qsTranslate("MoRead", "保存地址"); onClicked: if (panel.set("translationUrl", endpoint.text)) panel.message = qsTranslate("MoRead", "服务地址已保存") }
                             }
+                            Hint {
+                                text: [qsTranslate("MoRead", "选区先发给 Google，服务不可用时再发给 MyMemory。两者均失败时尝试本机模型。"), qsTranslate("MoRead", "选区仅发给 Google 翻译。"), qsTranslate("MoRead", "选区仅发给 MyMemory，使用中英互译，免费额度有限。"), qsTranslate("MoRead", "选区仅发给已保存的自建地址。支持 HTTPS 或本机 HTTP，无需密钥的 /translate 接口。")][panel.services.indexOf(panel.prefs.translationService)] + qsTranslate("MoRead", " 请勿发送敏感文字。")
+                            }
+                            RowLayout {
+                                LabelText { text: qsTranslate("MoRead", "目标语言") }
+                                Choice {
+                                    Accessible.name: qsTranslate("MoRead", "目标语言")
+                                    model: [qsTranslate("MoRead", "自动 · 中英互译"), "简体中文", qsTranslate("MoRead", "英语")]
+                                    currentIndex: panel.directions.indexOf(panel.prefs.translationDirection)
+                                    onActivated: index => panel.set("translationDirection", panel.directions[index])
+                                }
+                            }
+                            RangeRow { label: qsTranslate("MoRead", "每段请求超时"); setting: "translationTimeout"; lo: 4; hi: 45; unit: qsTranslate("MoRead", " 秒") }
+                            Divider {}
                         }
-                        RangeRow { label: qsTranslate("MoRead", "每段请求超时"); setting: "translationTimeout"; lo: 4; hi: 45; unit: qsTranslate("MoRead", " 秒") }
-                        Divider {}
                         LabelText { text: panel.lexicon.heads ? qsTranslate("MoRead", "离线词库已就绪") : qsTranslate("MoRead", "词库缺失或格式不匹配"); color: panel.lexicon.heads ? Theme.accent : Theme.danger }
                         Hint {
                             text: panel.lexicon.heads ? qsTranslate("MoRead", "英汉 ") + Number(panel.lexicon.heads).toLocaleString(Qt.locale(), 'f', 0) + qsTranslate("MoRead", " 条，中文释义反查 ") + Number(panel.lexicon.reverse).toLocaleString(Qt.locale(), 'f', 0) + qsTranslate("MoRead", " 条。自定义词典优先。")
                                                       : qsTranslate("MoRead", "请恢复安装包中的 English.lex 到程序目录。")
                         }
-                        Hint { text: panel.host.primaryEngine.localTranslationAvailable() ? qsTranslate("MoRead", "本机中英互译已就绪，无需联网。默认查不到整句时会使用本机模型。") : qsTranslate("MoRead", "未安装离线翻译组件，仍可查词或使用在线服务。") }
+                        Hint { visible: !library.lite; text: panel.host.primaryEngine.localTranslationAvailable() ? qsTranslate("MoRead", "本机中英互译已就绪，无需联网。默认查不到整句时会使用本机模型。") : qsTranslate("MoRead", "未安装离线翻译组件，仍可查词或使用在线服务。") }
                         Mini { text: qsTranslate("MoRead", "查询与管理词典"); icon: "book_open"; onClicked: { panel.close(); panel.host.openDictionary() } }
                     }
                     ColumnLayout {
@@ -483,7 +487,7 @@ Popup {
                         Layout.fillWidth: true
                         spacing: 16
                         RowLayout {
-                            LabelText { text: qsTranslate("MoRead", "墨阅 MoRead  ") + Qt.application.version; font.pixelSize: 18 }
+                            LabelText { text: (library.lite ? "MoRead Lite  " : qsTranslate("MoRead", "墨阅 MoRead  ")) + Qt.application.version; font.pixelSize: 18 }
                             Mini { text: qsTranslate("MoRead", "检查更新"); onClicked: { panel.close(); panel.host.checkForUpdates() } }
                         }
                         Hint { text: qsTranslate("MoRead", "仅在手动检查时连接 GitHub。版本说明和下载地址来自此项目的正式发布页。") }
@@ -492,9 +496,10 @@ Popup {
                             LabelText { text: qsTranslate("MoRead", "本机书库  ·  ") + library.totalCount + qsTranslate("MoRead", " 本") }
                             Mini { text: qsTranslate("MoRead", "打开书库目录"); icon: "folder_open"; onClicked: if (!library.openDataFolder()) panel.message = qsTranslate("MoRead", "无法打开书库目录") }
                         }
-                        Hint { text: qsTranslate("MoRead", "书架的「更多」中可备份或恢复书库。引用的外部原件需单独保管。") }
+                        Hint { text: qsTranslate("MoRead", "在「书库管理 → 导入与备份」备份或恢复书库。引用的外部原件需单独保管。") }
                         Divider {}
-                        Hint { text: qsTranslate("MoRead", "恢复本页设置会重置界面、翻译、PDF 署名与缓存偏好。保留阅读记录、每本书的排版和自定义快捷键。") }
+                        Hint { text: library.lite ? qsTranslate("MoRead", "重置界面、PDF 署名与缓存偏好。保留阅读记录、每本书的排版和自定义快捷键。")
+                                                   : qsTranslate("MoRead", "恢复本页设置会重置界面、翻译、PDF 署名与缓存偏好。保留阅读记录、每本书的排版和自定义快捷键。") }
                         RowLayout {
                             Mini {
                                 text: panel.confirmReset ? qsTranslate("MoRead", "确认恢复默认设置") : qsTranslate("MoRead", "恢复默认设置")

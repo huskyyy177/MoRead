@@ -117,9 +117,24 @@ private slots:
         };
         auto strokes = [&] { return library->marginNote(bookId).value(QStringLiteral("strokes")).toList(); };
         click(QStringLiteral("sketchPen"));
+        click(QStringLiteral("sketchColor"));
+        const auto channel = [&](const QString &name, int value) {
+            click(name);
+            key(Qt::Key_A, Qt::ControlModifier);
+            type(QString::number(value));
+        };
+        channel(QStringLiteral("colorRed"), 18);
+        channel(QStringLiteral("colorGreen"), 104);
+        channel(QStringLiteral("colorBlue"), 193);
+        QCOMPARE(visual(QStringLiteral("colorHexInput"))->property("text").toString(), QStringLiteral("#1268C1"));
+        click(QStringLiteral("applyColor"));
+        QCOMPARE(reader->penColor(), QStringLiteral("#1268c1"));
         drag(0.1, 0.5, 0.9, 0.5);
         const auto drawn = strokes();
         QCOMPARE(drawn.size(), 1);
+        QCOMPARE(drawn.first().toMap().value(QStringLiteral("color")).toString(), QStringLiteral("#1268c1"));
+        reader->setPenColor(QStringLiteral("#f18559"));
+        QCOMPARE(strokes(), drawn);
         click(QStringLiteral("sketchEraser"));
         drag(0.5, 0.1, 0.5, 0.9);
         QVERIFY(strokes().isEmpty());

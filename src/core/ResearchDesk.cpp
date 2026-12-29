@@ -1,4 +1,5 @@
 #include "ResearchDesk.h"
+#include "TextDifference.h"
 #include "BilingualBook.h"
 #include "DocumentBroker.h"
 #include "InferenceQueue.h"
@@ -28,6 +29,7 @@ void interrupted(const std::stop_token &stop)
     if (stop.stop_requested()) throw uiTr("已取消");
 }
 
+#ifndef MOREAD_LITE
 QByteArray pipe(const QString &directory,const QString &name,const QStringList &args,
                 const QByteArray &input,const std::stop_token &stop,int limit,int timeout)
 {
@@ -155,6 +157,7 @@ void bilingual(const ResearchIndex &index,const QString &target,bool pdf,bool to
     if (!current() || done!=index.passages.size()) throw uiTr("源文件发生变化，未保存");
     if (!file.commit()) throw uiTr("未能保存阅读副本");
 }
+#endif
 }
 
 struct ResearchDesk::Result {
@@ -204,7 +207,11 @@ bool ResearchDesk::speechAvailable() const
     return false;
 #endif
 }
+#ifdef MOREAD_LITE
+bool ResearchDesk::translationAvailable() const { return false; }
+#else
 bool ResearchDesk::translationAvailable() const { return TranslationClient::localAvailable(); }
+#endif
 
 bool ResearchDesk::fail(const QString &message)
 {
@@ -261,6 +268,7 @@ void ResearchDesk::clearGroup()
 {
     m_group.reset();
     m_topics.clear();
+    m_comparison.clear();
     m_query.clear();
     m_results.clear();
     m_sources.clear();
@@ -334,6 +342,87 @@ bool ResearchDesk::combine(bool enabled)
     })) return true;
     m_group.reset();
     return false;
+}
+
+bool ResearchDesk::comparePassages(int original,int revision)
+{
+    if (busy() || m_thread || !combined() || original==revision) return false;
+    auto allowed=[&](int i) {
+        return i==0 || (i>0 && i<=m_kept.size() && (!m_strict || m_kept.at(i-1).strict));
+    };
+    if (!allowed(original) || !allowed(revision)) return false;
+    m_comparison.clear();
+    emit resultsChanged();
+    return start(u"passages"_s,[group=m_group,original,revision](Result &result,const std::stop_token &stop,const ResearchIndex::Progress &report) {
+        // Only the filtered index participates. Never re-open an input or
+        // recover text which was excluded by the inspection policy.
+        struct Side { QStringList text; QList<int> ids; };
+        Side a,b;
+        for (int i=0;i<group->passages.size();++i) {
+            const auto &p=group->passages.at(i);
+            if (stop.stop_requested()) throw uiTr("已取消比较");
+            if (p.document!=original && p.document!=revision) continue;
+            auto &side=p.document==original?a:b;
+            for (const auto &line:TextDifference::lines(p.text)) {
+                if (side.ids.size()>=80000) throw uiTr("单份材料超过 8 万个文本片段，无法逐段对照");
+                side.text.append(line);
+                side.ids.append(i);
+            }
+        }
+        if (a.ids.isEmpty() || b.ids.isEmpty()) throw uiTr("没有可供研读的筛选正文");
+        report(25);
+        const auto alignment=TextDifference::align(a.text,b.text,stop);
+        report(75);
+        const auto entry=[&](const Side &side,int n) {
+            if (n<0) return QVariantMap{};
+            const auto id=side.ids.at(n);
+            auto data=group->passages.at(id).fields();
+            data.insert(u"id"_s,id);
+            data.insert(u"text"_s,side.text.at(n));
+            data.insert(u"segment"_s,n);
+            return data;
+        };
+        QVariantList rows;
+        bool limited=false;
+        for (const auto &[i,j]:alignment.pairs) {
+            if (stop.stop_requested()) throw uiTr("已取消比较");
+            if (i>=0 && j>=0 && a.text.at(i)==b.text.at(j)) continue;
+            if (rows.size()==2000) { limited=true; break; }
+            rows.append(QVariantMap{{u"left"_s,entry(a,i)},{u"right"_s,entry(b,j)},
+                {u"kind"_s,i<0?u"added"_s:j<0?u"removed"_s:u"changed"_s}});
+        }
+        result.overview={{u"schema"_s,1},{u"type"_s,u"filteredPassages"_s},{u"zeroBased"_s,true},
+            {u"original"_s,original},{u"revision"_s,revision},{u"counts"_s,alignment.counts(a.text,b.text)},
+            {u"limited"_s,limited},{u"rows"_s,rows}};
+    });
+}
+
+bool ResearchDesk::saveComparison(const QString &target)
+{
+    if (busy() || !combined() || m_comparison.isEmpty()) return false;
+    if (!validGroup()) return fail(uiTr("资料集中的文件已发生变化，请移除后重新检查。"));
+    const auto name=destination(target,u".json"_s);
+    const auto error=uiTr("无法保存报告，请另选本地 JSON 文件");
+    if (name.isEmpty()) return fail(error);
+    auto data=m_comparison;
+    QVariantList rows;
+    for (const auto &value:data.value(u"rows"_s).toList()) {
+        auto row=value.toMap();
+        for (const auto &key:{u"left"_s,u"right"_s}) {
+            auto side=row.value(key).toMap();
+            side.remove(u"text"_s);
+            row.insert(key,side);
+        }
+        rows.append(row);
+    }
+    data.insert(u"rows"_s,rows);
+    const auto bytes=QJsonDocument::fromVariant(data).toJson();
+    QSaveFile file(name);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit()) return fail(error);
+    m_message=uiTr("报告已保存 · %1").arg(QDir::toNativeSeparators(name));
+    emit changed();
+    return true;
 }
 
 QVariantMap ResearchDesk::context(int document,int id) const
@@ -463,7 +552,7 @@ bool ResearchDesk::start(const QString &task,Action action)
                     });
                 });
             } catch (const QString &reason) { result->error=reason; }
-            catch (...) { result->error=uiTr("未能完成本地研读，请检查模型及输入范围"); }
+            catch (...) { result->error=uiTr("未能完成本地研读，请检查输入范围"); }
         });
         m_thread=job;
         connect(job,&QThread::finished,this,[this,job,result,task,serial] {
@@ -479,6 +568,7 @@ bool ResearchDesk::start(const QString &task,Action action)
             if (m_message.isEmpty()) {
                 if (task==u"prepare") m_overview=result->overview;
                 if (task==u"combine") m_topics=result->overview;
+                if (task==u"passages") m_comparison=result->overview;
                 if (task==u"search") {
                     m_results=result->matches;
                     if (m_results.isEmpty()) m_message=uiTr("未找到匹配片段");
@@ -496,6 +586,9 @@ bool ResearchDesk::start(const QString &task,Action action)
 
 bool ResearchDesk::search(const QString &query,const QString &mode)
 {
+#ifdef MOREAD_LITE
+    if (mode!=u"keyword") return false;
+#endif
     if (busy() || !m_index || m_overview.isEmpty() || m_thread || query.simplified().isEmpty() ||
         query.size()>400 || query.contains(QChar::Null) ||
         (mode!=u"keyword" && mode!=u"semantic" && mode!=u"hybrid")) return false;
@@ -507,6 +600,11 @@ bool ResearchDesk::search(const QString &query,const QString &mode)
     });
 }
 
+#ifdef MOREAD_LITE
+bool ResearchDesk::ask(const QVariantList &,bool) { return false; }
+bool ResearchDesk::bookExportAvailable() const { return false; }
+bool ResearchDesk::translate(const QString &,bool) { return false; }
+#else
 bool ResearchDesk::ask(const QVariantList &indices,bool reviewed)
 {
     if (busy() || !m_index || m_thread || indices.isEmpty() || indices.size()>4 || m_query.isEmpty()) return false;
@@ -566,6 +664,7 @@ bool ResearchDesk::translate(const QString &target,bool toEnglish)
     });
 }
 
+#endif
 bool ResearchDesk::saveReferences(const QString &target)
 {
     if (busy() || m_overview.isEmpty()) return false;

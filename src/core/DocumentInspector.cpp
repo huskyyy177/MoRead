@@ -85,7 +85,8 @@ QString renderOverlay(QImage image, const QVariantList &rows)
             const auto row = item.toMap();
             if (row.value(u"kind"_s).toString() != u"text") continue;
             const bool suspect = row.value(u"suspect"_s).toBool() || row.value(u"sensitive"_s).toBool();
-            const bool hidden = !row.value(u"reasons"_s).toList().isEmpty();
+            const auto reasons = row.value(u"reasons"_s).toStringList();
+            const bool hidden = !reasons.isEmpty() && reasons != QStringList{u"scanText"_s};
             if (flagged != (hidden || suspect)) continue;
             auto rect = transform.mapRect(boxOf(row)).intersected(image.rect());
             if (rect.isEmpty()) continue;
@@ -479,6 +480,10 @@ bool DocumentInspector::saveReport(const QString &target, bool includeMetadata)
         report.insert(u"confirmedOnly"_s, m_confirmedOnly);
     }
     if (!m_comparison.isEmpty()) report.insert(u"visualComparison"_s, m_comparison);
+    if (!m_differences.isEmpty()) {
+        if (!revisionUnchanged()) return fail(uiTr("原件发生变化，请重新打开后再检查"));
+        report.insert(u"versionComparison"_s,m_differences);
+    }
     QSaveFile file(name);
     file.setDirectWriteFallback(false);
     const auto bytes = QJsonDocument::fromVariant(report).toJson();
@@ -802,22 +807,29 @@ QVariantMap DocumentInspector::compare(const QVariantList &objects, const WordLa
         if (span.start < 0 || span.end > visible.text.size() || span.end <= span.start) continue;
         buckets[bucket(span.box.center().y())].append(i);
     }
-    int matches = 0, scan = 0;
+    int matches = 0, scan = 0, approximate = 0;
     QVariantList rows;
     for (const auto &item : objects) {
         const auto obj = item.toMap();
         if (obj.value(u"kind"_s).toString() != u"text") continue;
         auto rect = boxOf(obj);
         if (rect.isEmpty() || !rect.intersects(QRectF(0, 0, 1, 1))) continue;
-        const auto text = comparable(obj.value(u"text"_s).toString());
-        if (text.size() < 2) continue;
+        const auto original = obj.value(u"text"_s).toString();
+        const auto text = comparable(original);
+        if (text.isEmpty()) continue;
+        const auto sourceBox = rect;
         const qreal dx = qBound(.002, rect.width()*.05, .02);
         const qreal dy = qBound(.002, rect.height()*.35, .025);
         rect.adjust(-dx, -dy, dx, dy);
         QList<int> candidates;
         for (int b = bucket(rect.top()); b <= bucket(rect.bottom()); ++b) {
             for (const int index : buckets[b]) {
-                if (rect.intersects(visible.spans[index].box)) candidates.append(index);
+                const auto &candidate = visible.spans[index].box;
+                if (!rect.intersects(candidate)) continue;
+                // Do not use another line just because its ink overlaps the
+                // padded search area (especially on tightly spaced scans).
+                if (qAbs(candidate.center().y()-sourceBox.center().y()) <=
+                    .65*qMax(sourceBox.height(),candidate.height())) candidates.append(index);
                 if (candidates.size() > 512) break;
             }
             if (candidates.size() > 512) break;
@@ -831,20 +843,23 @@ QVariantMap DocumentInspector::compare(const QVariantList &objects, const WordLa
             if (rect.contains(span.box.center())) centered+=printed;
         }
         const auto found=comparable(nearby);
-        const bool matched = similar(text, found);
+        const bool exact = corroborationText(centered) == corroborationText(original);
+        const bool matched = exact || (text.size() >= 2 && similar(text, found));
         const auto reasons=obj.value(u"reasons"_s).toStringList();
         const bool scanText = reasons.contains(u"scanText"_s);
-        const bool eligible=matched && corroborationText(centered)==corroborationText(obj.value(u"text"_s).toString()) &&
+        const bool eligible=exact && text.size() >= 2 &&
                             (reasons.isEmpty() || (scanText && reasons.size()==1)) &&
                             !obj.value(u"suspect"_s).toBool() && !obj.value(u"sensitive"_s).toBool();
         matches += matched;
+        approximate += matched && !exact;
         scan += matched && scanText;
+        const auto code = !matched ? u"unconfirmed"_s : !exact ? u"nearMatch"_s
+                          : scanText ? u"scanMatch"_s : u"match"_s;
         rows.append(QVariantMap{{u"index"_s, obj.value(u"index"_s)}, {u"box"_s, obj.value(u"box"_s)},
-                                {u"eligible"_s,eligible},
-                                {u"code"_s, matched ? (scanText ? u"scanMatch"_s : u"match"_s)
-                                                    : u"unconfirmed"_s}});
+                                {u"eligible"_s,eligible}, {u"code"_s, code}});
     }
     return {{u"checked"_s, rows.size()}, {u"matches"_s, matches}, {u"scanMatches"_s, scan},
+            {u"approximate"_s, approximate}, {u"exact"_s, matches-approximate},
             {u"misses"_s, rows.size()-matches}, {u"rows"_s, rows}, {u"recognized"_s, !visible.text.trimmed().isEmpty()}};
 }
 

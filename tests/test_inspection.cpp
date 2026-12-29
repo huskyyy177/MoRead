@@ -2,6 +2,8 @@
 #include "core/DocumentInspector.h"
 #include "core/DocumentBroker.h"
 #include "core/ResearchDesk.h"
+#include "core/TextDifference.h"
+#include "core/PdfDifference.h"
 #include "core/BookLoader.h"
 #include "core/BilingualBook.h"
 #include "core/PdfOrganizer.h"
@@ -52,6 +54,71 @@ private slots:
             const auto id=library->data(library->index(0),LibraryModel::IdRole).toString();
             QVERIFY(!id.isEmpty() && library->removeBook(id));
         }
+    }
+
+    // Optional integration fixtures stay outside the source tree. Each pair
+    // contains an original, an annotated copy and the 1-based marked pages.
+    void compareLocalUnderlineCopies()
+    {
+        const auto manifest=qEnvironmentVariable("MOREAD_REVIEW_PAIRS");
+        if (manifest.isEmpty()) QSKIP("Set MOREAD_REVIEW_PAIRS to a local fixture manifest");
+        QFile file(manifest);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto entries=QJsonDocument::fromJson(file.readAll()).array();
+        QVERIFY(!entries.isEmpty());
+        for (const auto &item:entries) {
+            const auto pair=item.toObject();
+            const auto source=pair.value(u"original"_s).toString();
+            const auto copy=pair.value(u"copy"_s).toString();
+            const auto pages=pair.value(u"pages"_s).toArray();
+            QVERIFY(!pages.isEmpty() && !source.isEmpty() && !copy.isEmpty());
+            PdfDifference diff;
+            QVariantMap report;
+            try {
+                report=diff.analyze(source,copy,{},[](int) {});
+            } catch (const QString &message) {
+                QFAIL(qPrintable(message));
+            }
+            const auto rows=report.value(u"rows"_s).toList();
+            const auto counts=report.value(u"counts"_s).toMap();
+            const auto categories=report.value(u"categoryCounts"_s).toMap();
+            qInfo() << rows.size() << "pages" << counts << categories;
+            QCOMPARE(report.value(u"leftPages"_s),report.value(u"rightPages"_s));
+            QCOMPARE(counts.value(u"same"_s).toInt(),rows.size()-pages.size());
+            QCOMPARE(categories.value(u"annotations"_s).toInt(),pages.size());
+            QCOMPARE(categories.value(u"visual"_s).toInt(),pages.size());
+            QCOMPARE(categories.size(),2);
+            for (const auto &p:pages) {
+                const auto page=p.toInt()-1;
+                QVERIFY(page>=0 && rows.size()>page);
+                const auto changed=rows.at(page).toMap();
+                QCOMPARE(changed.value(u"left"_s).toInt(),page);
+                QCOMPARE(changed.value(u"right"_s).toInt(),page);
+                const auto marks=changed.value(u"annotations"_s).toMap();
+                QCOMPARE(marks.value(u"right"_s).toInt(),marks.value(u"left"_s).toInt()+1);
+                qInfo() << "page" << page+1 << "pixels changed" << changed.value(u"pixels"_s).toInt();
+                QVERIFY(changed.value(u"pixels"_s).toInt()>0);
+                QVERIFY(changed.value(u"percent"_s).toDouble()<2.0);
+            }
+        }
+    }
+
+    void compareRepeatedAndInsertedSegments()
+    {
+        const auto a=TextDifference::lines(u"Intro\r\n\r\nOne  two\r相同\n旧版\n相同\nEnd"_s);
+        const auto b=TextDifference::lines(u"Intro\n插入\nOne two\n相同\n新版\n相同\nEnd"_s);
+        const auto alignment=TextDifference::align(a,b,{});
+        const auto totals=alignment.counts(a,b);
+        QCOMPARE(totals.value(u"added"_s).toInt(),1);
+        QCOMPARE(totals.value(u"removed"_s).toInt(),0);
+        QCOMPARE(totals.value(u"changed"_s).toInt(),1);
+        QCOMPARE(totals.value(u"same"_s).toInt(),5);
+        QCOMPARE(alignment.pairs.at(1),qMakePair(-1,1));
+        QCOMPARE(alignment.pairs.at(4),qMakePair(3,4));
+        QVERIFY(!alignment.approximate);
+        const auto large=TextDifference::align(QStringList(1500,u"a"_s),QStringList(1600,u"b"_s),{});
+        QVERIFY(large.approximate);
+        QCOMPARE(large.pairs.size(),1600);
     }
 
     void jointSourcesInSeparateLanguages()
@@ -113,6 +180,27 @@ private slots:
         QVERIFY(!report.contains("Estuary-Study.html") && !report.contains("Tidal-Station.html") &&
                 !report.contains("draft-team") && !report.contains("full marks"));
         QCOMPARE(QJsonDocument::fromJson(report).object().value(u"documents"_s).toArray().size(),2);
+        QVERIFY(!desk->comparePassages(1,1));
+        QVERIFY(!desk->comparePassages(0,2));
+        click(u"researchCompare"_s);
+        QTRY_VERIFY_WITH_TIMEOUT(!desk->busy() && !desk->comparison().isEmpty(),8000);
+        QTRY_VERIFY(visual(u"passageDiffRows"_s));
+        QCOMPARE(desk->comparison().value(u"original"_s).toInt(),0);
+        QVERIFY(!desk->comparison().value(u"rows"_s).toList().isEmpty());
+        const auto diff=dir.filePath(u"passages.json"_s);
+        QVERIFY(desk->saveComparison(diff));
+        QFile changes(diff);
+        QVERIFY(changes.open(QIODevice::ReadOnly));
+        const auto raw=changes.readAll();
+        QVERIFY(!raw.contains("draft-team") && !raw.contains("practice.levels") && !raw.contains("Estuary-Study.html"));
+        shot(u"passage-comparison"_s);
+        click(u"closePassageDiff"_s);
+        click(u"researchGraph"_s);
+        QTRY_VERIFY(visual(u"referenceNode_0"_s));
+        click(u"referenceNode_1"_s);
+        QTRY_COMPARE(visual(u"graphEvidence"_s)->property("count").toInt(),2);
+        shot(u"reference-graph"_s);
+        click(u"closeReferenceGraph"_s);
         click(u"researchCombinedSearch"_s);
         QVERIFY(desk->search(u"水位 water level noon 129 148"_s,desk->semanticAvailable()?u"hybrid"_s:u"keyword"_s));
         QTRY_VERIFY_WITH_TIMEOUT(!desk->busy(),85000);
@@ -134,6 +222,7 @@ private slots:
             QCOMPARE(desk->sources().size(),2);
         }
         QVERIFY(desk->forgetDocument(1));
+        QVERIFY(desk->comparison().isEmpty());
         QVERIFY(!desk->combined() && desk->results().isEmpty() && desk->answer().isEmpty() && desk->sources().isEmpty());
         QCOMPARE(desk->reviewCount(),0);
         click(u"researchClose"_s);
@@ -421,6 +510,10 @@ private slots:
         QCOMPARE(added.value(u"kind"_s).toString(),u"added"_s);
         QCOMPARE(added.value(u"right"_s).toInt(),1);
         QCOMPARE(first.value(u"text"_s).toBool(),true);
+        QVERIFY(first.value(u"lines"_s).toMap().contains(u"changed"_s));
+        QVERIFY(summary.value(u"inventoryComplete"_s).toBool());
+        QCOMPARE(summary.value(u"categoryCounts"_s).toMap().value(u"text"_s).toInt(),2);
+        QVERIFY(summary.value(u"original"_s).toMap().value(u"bytes"_s).toLongLong()>0);
         QVERIFY(first.value(u"regions"_s).toList().size()>=2);
         QCOMPARE(last.value(u"pixels"_s).toInt(),0);
         QVERIFY(last.value(u"text"_s).toBool());
@@ -431,6 +524,12 @@ private slots:
         QVERIFY(inspection->pair().value(u"left"_s).toString().isEmpty());
         QCOMPARE(inspection->pair().value(u"index"_s).toInt(),1);
         const auto out=dir.filePath(u"comparison.json"_s);
+        const auto combined=dir.filePath(u"combined.json"_s);
+        QVERIFY(inspection->saveReport(combined,false));
+        QFile combinedFile(combined);
+        QVERIFY(combinedFile.open(QIODevice::ReadOnly));
+        const auto full=QJsonDocument::fromJson(combinedFile.readAll()).object();
+        QVERIFY(full.contains(u"versionComparison"_s) && !full.contains(u"metadata"_s));
         QVERIFY(inspection->saveDifferences(out));
         QFile result(out);
         QVERIFY(result.open(QIODevice::ReadOnly));
@@ -773,6 +872,70 @@ private slots:
         QVERIFY(!data.contains(u"draft-team") && !data.contains(u"<script"));
         click(u"researchClose"_s);
     }
+    // Optional, local-only inputs. Exercise the real inspection worker and
+    // OCR UI without checking copyrighted PDFs into the test corpus.
+    void scanAndTypesetDocuments_data()
+    {
+        QTest::addColumn<bool>("scan");
+        QTest::addColumn<QString>("path");
+        QTest::addColumn<int>("page");
+        for (bool scan : {true, false}) {
+            const auto prefix = QByteArray(scan ? "MOREAD_SCAN" : "MOREAD_TYPESET");
+            QTest::newRow(scan ? "scan" : "typeset") << scan
+                << qEnvironmentVariable((prefix+"_PDF").constData())
+                << qMax(0, qEnvironmentVariableIntValue((prefix+"_PAGE").constData()) - 1);
+        }
+    }
+    void scanAndTypesetDocuments()
+    {
+        QFETCH(bool, scan);
+        QFETCH(QString, path);
+        QFETCH(int, page);
+        if (path.isEmpty()) QSKIP("Optional local PDF");
+        window->resize(1320, 860);
+        key(Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(visual(u"inspectionOpen"_s));
+        QVERIFY(inspection->inspectFile(path));
+        QTRY_VERIFY_WITH_TIMEOUT(!inspection->busy(), 180000);
+        const auto report = inspection->report();
+        const auto counts = report.value(u"counts"_s).toMap();
+        qInfo() << "pages" << report.value(u"checked"_s) << counts
+                << "warnings" << report.value(u"warnings"_s);
+        QVERIFY2(report.value(u"checked"_s).toInt() > page, qPrintable(inspection->message()));
+        QCOMPARE(report.value(u"checked"_s).toInt(), report.value(u"pages"_s).toInt());
+        QCOMPARE(counts.value(u"ocr"_s).toInt() > 0, scan);
+        if (scan) {
+            shot(u"scan-summary"_s);
+            click(u"inspectionCount_ocr"_s);
+        }
+        if (page != 0) QVERIFY(inspection->showPage(page));
+        QTRY_VERIFY_WITH_TIMEOUT(!inspection->busy(), 20000);
+        const auto objects = inspection->page().value(u"objects"_s).toList();
+        int total=0, searches=0, hidden=0;
+        for (const auto &item : objects) {
+            const auto row = item.toMap();
+            if (row.value(u"kind"_s)!=u"text"_s) continue;
+            const auto reasons = row.value(u"reasons"_s).toStringList();
+            ++total;
+            searches += reasons.contains(u"scanText"_s);
+            hidden += reasons.contains(u"invisible"_s);
+        }
+        qInfo() << "page" << page+1 << "text" << total << "search layer" << searches << "invisible" << hidden;
+        QVERIFY(total > 0);
+        QCOMPARE(searches, scan ? total : 0);
+        QCOMPARE(hidden, 0);
+        if (inspection->ocrAvailable()) {
+            click(u"inspectionSection_5"_s);
+            click(u"inspectionCompare"_s);
+            QTRY_VERIFY_WITH_TIMEOUT(!inspection->busy(), 90000);
+            const auto result = inspection->comparison();
+            qInfo() << "exact" << result.value(u"exact"_s) << "near" << result.value(u"approximate"_s)
+                    << "misses" << result.value(u"misses"_s) << "eligible" << result.value(u"eligible"_s);
+            QVERIFY2(result.value(u"matches"_s).toInt() > 0, qPrintable(inspection->message()));
+            QVERIFY(result.value(u"eligible"_s).toInt() <= result.value(u"exact"_s).toInt());
+            shot(scan ? u"scan-compare"_s : u"typeset-compare"_s);
+        }
+    }
     void standaloneReview()
     {
         window->resize(1320, 860);
@@ -938,7 +1101,10 @@ private slots:
         for (const auto &word:{u"-15.20"_s,u"1520"_s,u"15.20"_s,u"15"_s})
             objects.append(QVariantMap{{u"index"_s,objects.size()},{u"text"_s,word},{u"kind"_s,u"text"_s},
                                        {u"box"_s,QVariantList{.35,.35,.25,.1}}});
-        const auto rows=DocumentInspector::compare(objects,words).value(u"rows"_s).toList();
+        const auto comparison=DocumentInspector::compare(objects,words);
+        QCOMPARE(comparison.value(u"exact"_s).toInt(),1);
+        QCOMPARE(comparison.value(u"approximate"_s).toInt(),3);
+        const auto rows=comparison.value(u"rows"_s).toList();
         QCOMPARE(rows.size(),4);
         for (int i=0;i<rows.size();++i) QCOMPARE(rows[i].toMap().value(u"eligible"_s).toBool(),i==2);
     }

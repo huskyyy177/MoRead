@@ -1,4 +1,5 @@
 #include <QDir>
+#include "core/TablePreview.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QFileOpenEvent>
@@ -264,6 +265,7 @@ int main(int argc, char *argv[])
     app.setFont(appFont);
 
     qmlRegisterType<mread::PageItem>("MoRead", 1, 0, "PageItem");
+    qmlRegisterType<mread::TablePreview>("MoRead", 1, 0, "TablePreview");
 
     mread::LibraryModel library;
     DocumentEvents documents(library);

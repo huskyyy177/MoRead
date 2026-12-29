@@ -39,7 +39,11 @@ Item {
     readonly property int selectedCount: selectedIds.length
     readonly property bool dialogVisible: editDialog.visible || organizeDialog.visible || removeDialog.visible
                                           || restoreConfirm.visible || newCollectionDialog.visible || categoryDialog.visible
-                                          || study.opened || catalogCenter.opened || moreMenu.visible || updateOpen
+                                          || study.opened || structures.visible || catalogCenter.opened || moreMenu.visible || updateOpen
+    StructureBrowser {
+        id: structures
+        onLocate: entry => root.studyJumpRequested(entry)
+    }
     CatalogCenter {
         id: catalogCenter
         releaseBooks: (ids) => root.releaseBooks(ids)
@@ -101,9 +105,10 @@ Item {
     function toggleFts() {
         ftsOpen = !ftsOpen
         if (ftsOpen) {
+            ftsInput.forceActiveFocus()
+            ftsInput.selectAll()
             runFts()
-            Qt.callLater(function() { ftsInput.forceActiveFocus(); ftsInput.selectAll() })
-        }
+        } else searchInput.forceActiveFocus()
     }
 
     Connections {
@@ -251,25 +256,17 @@ Item {
         return library.collection === "all" ? qsTranslate("MoRead", "我的书架") : library.collection
     }
 
-    function headerEyebrow() {
-        if (library.collection === "reading") return qsTranslate("MoRead", "READING  ·  正在读")
-        if (library.collection === "finished") return qsTranslate("MoRead", "FINISHED  ·  已读完")
-        if (library.collection === "recent") return qsTranslate("MoRead", "RECENT  ·  最近阅读")
-        if (library.collection === "favorites") return qsTranslate("MoRead", "FAVORITES  ·  我的收藏")
-        return qsTranslate("MoRead", "LIBRARY  ·  我的书架")
-    }
-
     function headerSubtitle() {
         if (batchMode) return qsTranslate("MoRead", "已选择 %1 本，共 %2 本").arg(selectedCount).arg(library.count)
+        if (header.width < 700)
+            return library.count === 1 ? qsTranslate("MoRead", "1 本书") : qsTranslate("MoRead", "%1 本书").arg(library.count)
         if (library.tagFilter.length || ["all", "recent", "favorites"].indexOf(library.collection) < 0)
             return qsTranslate("MoRead", "筛选出 ") + library.count + qsTranslate("MoRead", " 本书 · 点击「全部书籍」清除筛选")
         if (library.collection === "recent")
             return qsTranslate("MoRead", "共 %1 本已翻开的书，继续上次的旅程").arg(library.count)
         if (library.collection === "favorites")
             return qsTranslate("MoRead", "共 %1 本心动收藏").arg(library.count)
-        if (Theme.english && header.width < 700)
-            return library.count === 1 ? qsTranslate("MoRead", "1 本书") : qsTranslate("MoRead", "%1 本书").arg(library.count)
-        var stats = library.readingStatsText
+        const stats = header.width > 960 ? library.readingStatsText : ""
         return qsTranslate("MoRead", "共 %1 本藏书，在读 %2 本，已读完 %3 本").arg(library.count).arg(library.readingCount).arg(library.finishedCount)
                + (stats ? " · " + stats : "")
     }
@@ -305,6 +302,8 @@ Item {
         width: library.preferences.compactShelf ? 69 : (root.compact ? 184 : 226)
         onSettingsRequested: root.settingsRequested()
         onDictionaryRequested: root.openDictionary()
+        onInspectionRequested: { root.ftsOpen = false; root.inspectionRequested("") }
+        onStudyRequested: { root.ftsOpen = false; study.open() }
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
@@ -342,22 +341,13 @@ Item {
             anchors.leftMargin: root.compact ? 20 : 36
             anchors.rightMargin: root.compact ? 16 : 34
             anchors.topMargin: root.height < 690 ? 10 : 24
-            height: root.height < 690 ? 66 : 82
+            height: root.height < 690 ? 62 : 66
 
             Column {
                 width: Math.max(100, parent.width - (root.batchMode ? batchTools.width : shelfTools.width) - 16)
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 3
-                Text {
-                    visible: root.height >= 690 && !root.compact
-                    text: headerEyebrow()
-                    color: Theme.gold
-                    font.family: Theme.uiFont
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: 2.0
-                }
                 Text {
                     width: parent.width
                     elide: Text.ElideRight
@@ -366,7 +356,7 @@ Item {
                     text: headerTitle()
                     color: Theme.ink
                     font.family: Theme.displayFont
-                    font.pixelSize: root.compact || root.height < 690 ? 26 : 36
+                    font.pixelSize: root.compact || root.height < 690 ? 24 : 30
                     font.weight: Font.DemiBold
                     font.letterSpacing: 1
                 }
@@ -420,7 +410,7 @@ Item {
 
                 // Search box.
                 Rectangle {
-                    Layout.preferredWidth: root.compact ? Math.max(142, Math.min(190, header.width - 495)) : Math.max(158, Math.min(252, header.width - 620))
+                    Layout.preferredWidth: root.compact ? Math.max(144, Math.min(210, header.width - 450)) : Math.max(180, Math.min(300, header.width - 600))
                     Layout.preferredHeight: 40
                     radius: 20
                     color: Theme.surface
@@ -443,6 +433,7 @@ Item {
                             id: searchInput
                             objectName: "shelfSearch"
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             Layout.alignment: Qt.AlignVCenter
                             Layout.rightMargin: 4
                             background: null
@@ -462,12 +453,23 @@ Item {
                             Accessible.name: placeholderText
                             placeholderText: root.compact ? qsTranslate("MoRead", "书名、作者") : qsTranslate("MoRead", "搜索书名、作者或格式")
                             placeholderTextColor: Theme.faint
+                            onActiveFocusChanged: if (activeFocus) root.ftsOpen = false
                             onTextEdited: searchTimer.restart()
                             onAccepted: library.setSearchQuery(text)
                             Keys.onEscapePressed: {
                                 text = ""
                                 library.setSearchQuery("")
                             }
+                        }
+                        Rectangle { width: 1; height: 16; color: Theme.line }
+                        IconButton {
+                            objectName: "shelfTextSearch"
+                            icon: "file_text"
+                            iconColor: root.ftsOpen ? Theme.accent : Theme.inkSoft
+                            buttonSize: 28
+                            iconSize: 16
+                            tooltip: qsTranslate("MoRead", "书库全文搜索") + "  Ctrl+Shift+F"
+                            onClicked: root.toggleFts()
                         }
                         IconButton {
                             visible: searchInput.text.length > 0
@@ -501,17 +503,6 @@ Item {
                         if (searchInput.text !== library.searchQuery && !searchInput.activeFocus)
                             searchInput.text = library.searchQuery
                     }
-                }
-
-                IconButton {
-                    objectName: "openStudy"
-                    visible: header.width >= 800
-                    enabled: !library.loadError
-                    icon: "book_marked"
-                    iconSize: 19
-                    buttonSize: 36
-                    tooltip: qsTranslate("MoRead", "笔记与文献")
-                    onClicked: { root.ftsOpen = false; study.open() }
                 }
 
                 // Sort control.
@@ -553,30 +544,9 @@ Item {
                     Layout.preferredHeight: 40
                     compact: true
                     primary: false
-                    icon: "ellipsis"
-                    text: qsTranslate("MoRead", "更多")
-                    onClicked: moreMenu.popup(moreButton, moreButton.width - moreMenu.width, 46)
-                }
-                PillButton {
-                    visible: header.width > 955
-                    objectName: visible ? "startSettings" : ""
-                    Layout.preferredHeight: 40
-                    compact: true
-                    primary: false
-                    icon: "settings_2"
-                    text: qsTranslate("MoRead", "设置")
-                    Accessible.description: qsTranslate("MoRead", "设置 · 界面语言 (Ctrl+,)")
-                    onClicked: root.settingsRequested()
-                }
-                IconButton {
-                    visible: header.width <= 955
-                    objectName: visible ? "startSettings" : ""
-                    icon: "settings_2"
-                    buttonSize: 38
-                    iconSize: 20
-                    iconColor: Theme.accent
-                    tooltip: qsTranslate("MoRead", "设置 · 界面语言 (Ctrl+,)")
-                    onClicked: root.settingsRequested()
+                    icon: "layout_grid"
+                    text: root.compact ? qsTranslate("MoRead", "管理") : qsTranslate("MoRead", "书库管理")
+                    onClicked: moreMenu.showAt(moreButton)
                 }
             }
         }
@@ -588,7 +558,7 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 34
             anchors.top: header.bottom
-            width: 460
+            width: Math.min(460, parent.width - 54)
             height: Math.min(380, mainArea.height - header.y - header.height - 8)
             radius: 16
             color: Theme.surface
@@ -648,7 +618,7 @@ Item {
                             root.ftsResults = []
                             ftsTimer.restart()
                         }
-                        Keys.onEscapePressed: root.ftsOpen = false
+                        Keys.onEscapePressed: root.toggleFts()
                         onAccepted: root.runFts()
                     }
                 }
@@ -724,202 +694,75 @@ Item {
         Rectangle {
             id: heroCard
             visible: root.hasHero
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: header.bottom
-            anchors.topMargin: 18
-            anchors.leftMargin: 36
-            anchors.rightMargin: 34
-            height: 186
-            radius: 20
-            clip: true
+            anchors { left: header.left; right: header.right; top: header.bottom; topMargin: 14 }
+            height: 126
+            radius: 15
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Theme.heroTop }
-                GradientStop { position: 1.0; color: Theme.heroBottom }
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: Theme.heroBottom }
+                GradientStop { position: 1; color: Theme.heroTop }
             }
-
-            // Decorative geometry.
-            Rectangle {
-                x: parent.width - 210
-                y: -150
-                width: 360
-                height: 360
-                radius: 180
-                color: "transparent"
-                border.width: 1.5
-                border.color: "#22D7B377"
-            }
-            Rectangle {
-                x: parent.width - 132
-                y: -72
-                width: 210
-                height: 210
-                radius: 105
-                color: "transparent"
-                border.width: 1.2
-                border.color: "#33D7B377"
-            }
-            Rectangle {
-                x: 320
-                y: parent.height - 44
-                width: 150
-                height: 150
-                radius: 75
-                color: "transparent"
-                border.width: 1
-                border.color: "#14FFFFFF"
-            }
-
-            // Clicking the banner opens the featured book.
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
                 onClicked: root.readBook(root.hero.id)
             }
-
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 30
-                anchors.rightMargin: 30
-                anchors.topMargin: 20
-                anchors.bottomMargin: 20
-                spacing: 18
-
+                anchors { leftMargin: 19; rightMargin: 23 }
+                spacing: 19
+                CoverImage {
+                    Layout.preferredWidth: 65; Layout.preferredHeight: 94
+                    source: root.hero.coverUrl || ""
+                    fallbackTitle: root.hero.title || ""
+                    radius: 5; shadow: true
+                }
                 ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    spacing: 0
-
-                    Row {
-                        spacing: 8
-                        Rectangle {
-                            width: 18
-                            height: 1.5
-                            color: "#D7B377"
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            text: root.hero.hasStarted ? qsTranslate("MoRead", "继续阅读  ·  CONTINUE READING") : qsTranslate("MoRead", "新书上架  ·  NEW ARRIVAL")
-                            color: "#E2BF85"
-                            font.family: Theme.uiFont
-                            font.pixelSize: 10
-                            font.weight: Font.DemiBold
-                            font.letterSpacing: 1.8
-                        }
-                    }
-
-                    Item { Layout.preferredHeight: 10 }
-
+                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                    spacing: 6
                     Text {
-                        Layout.fillWidth: true
+                        text: root.hero.hasStarted ? qsTranslate("MoRead", "上次阅读") : qsTranslate("MoRead", "新书上架")
+                        color: "#eacb95"
+                        font { family: Theme.uiFont; pixelSize: 12; weight: Font.DemiBold; letterSpacing: 1 }
+                    }
+                    Text {
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        textFormat: Text.PlainText; elide: Text.ElideRight
                         text: root.hero.title || ""
-                        textFormat: Text.PlainText
-                        color: "#FCF6E8"
-                        font.family: Theme.displayFont
-                        font.pixelSize: 29
-                        font.weight: Font.DemiBold
-                        elide: Text.ElideRight
-                        maximumLineCount: 1
+                        color: "#fffcf5"
+                        font { family: Theme.displayFont; pixelSize: root.compact ? 20 : 24; weight: Font.DemiBold }
                     }
-
-                    Item { Layout.preferredHeight: 3 }
-
                     Text {
-                        Layout.fillWidth: true
-                        text: (root.hero.author || "") + "  ·  " + (root.hero.statusLine || "")
-                        textFormat: Text.PlainText
-                        color: "#C4D4CA"
-                        font.family: Theme.uiFont
-                        font.pixelSize: 12
-                        elide: Text.ElideRight
-                        maximumLineCount: 1
-                    }
-
-                    Item { Layout.preferredHeight: 8 }
-
-                    Text {
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: 620
-                        text: root.hero.summary || ""
-                        textFormat: Text.PlainText
-                        color: "#D8E3DB"
-                        font.family: Theme.uiFont
-                        font.pixelSize: 12
-                        lineHeight: 1.4
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
-                    }
-
-                    Item { Layout.fillHeight: true }
-
-                    // CTA pill.
-                    Rectangle {
-                        id: heroCta
-                        width: heroCtaRow.implicitWidth + 36
-                        height: 38
-                        radius: 19
-                        color: heroCtaMouse.pressed ? "#D9B777" : (heroCtaMouse.containsMouse ? "#F5DDB0" : "#E9C98F")
-                        Behavior on color { ColorAnimation { duration: 120 } }
-
-                        Row {
-                            id: heroCtaRow
-                            anchors.centerIn: parent
-                            spacing: 8
-                            Text {
-                                text: root.hero.hasStarted ? qsTranslate("MoRead", "继续阅读") : qsTranslate("MoRead", "开始阅读")
-                                color: "#1B2C24"
-                                font.family: Theme.uiFont
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Icon {
-                                name: "arrow_right"
-                                size: 16
-                                color: "#1B2C24"
-                                strokeWidth: 2.0
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                        }
-                        MouseArea {
-                            id: heroCtaMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.readBook(root.hero.id)
-                        }
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        textFormat: Text.PlainText; elide: Text.ElideRight
+                        text: [root.hero.author,root.hero.formatLabel,root.hero.statusLine].filter(Boolean).join("   ·   ")
+                        color: "#c8dcd2"
+                        font { family: Theme.uiFont; pixelSize: 12 }
                     }
                 }
-
-                // Featured cover preview.
-                Item {
-                    Layout.preferredWidth: 156
-                    Layout.preferredHeight: 156
-                    Layout.alignment: Qt.AlignVCenter
-
-                    Item {
-                        width: 108
-                        height: 152
-                        anchors.centerIn: parent
-                        anchors.horizontalCenterOffset: -6
-                        rotation: 3.5
-                        CoverImage {
-                            anchors.fill: parent
-                            source: root.hero.coverUrl ? root.hero.coverUrl : ""
-                            fallbackTitle: root.hero.title || ""
-                            radius: 8
-                            shadow: true
-                        }
-                        Rectangle {
-                            x: parent.width - 24
-                            y: -4
-                            width: 14
-                            height: 32
-                            color: "#E9C98F"
-                            radius: 1
+                AbstractButton {
+                    id: resumeButton
+                    objectName: "continueReading"
+                    hoverEnabled: true
+                    text: root.hero.hasStarted ? qsTranslate("MoRead", "继续阅读") : qsTranslate("MoRead", "开始阅读")
+                    implicitWidth: resumeContents.implicitWidth + 32
+                    implicitHeight: 38
+                    padding: 0
+                    background: Rectangle {
+                        color: resumeButton.hovered ? "#fbe5bb" : "#edcd95"
+                        border.color: resumeButton.visualFocus ? "#ffffff" : "transparent"
+                        border.width: 2; radius: 19
+                    }
+                    contentItem: Item {
+                        Row {
+                            id: resumeContents
+                            anchors.centerIn: parent; spacing: 9
+                            Text { text: resumeButton.text; color: Theme.ink; font { family: Theme.uiFont; pixelSize: 13; weight: Font.DemiBold } }
+                            Icon { anchors.verticalCenter: parent.verticalCenter; name: "arrow_right"; color: Theme.ink; size: 15 }
                         }
                     }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    onClicked: root.readBook(root.hero.id)
                 }
             }
         }
@@ -1176,135 +1019,50 @@ Item {
         }
     }
 
-    // Library management menu.
-    Menu {
+    function checkMissing() {
+        const count = library.scanMissing()
+        root.toast(count > 0 ? qsTranslate("MoRead", "发现 ") + count + qsTranslate("MoRead", " 本书的文件已丢失或移动")
+                             : qsTranslate("MoRead", "所有书籍文件都在原位置"), count > 0 ? "circle_alert" : "circle_check")
+    }
+    function management(label, symbol, run, enabled = true, shortcut = "") {
+        return {label, symbol, run, enabled, shortcut, objectName:"shelfAction_" + label}
+    }
+
+    ToolPalette {
         id: moreMenu
-        width: 264
-        height: Math.min(implicitHeight, root.height - 16)
-        contentItem: ListView {
-            implicitHeight: contentHeight
-            clip: true
-            model: moreMenu.contentModel
-            currentIndex: moreMenu.currentIndex
-            interactive: contentHeight > height
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
-        }
-        topPadding: 6
-        bottomPadding: 6
-        leftPadding: 6
-        rightPadding: 6
-        background: Rectangle {
-            color: Theme.surface
-            radius: 12
-            border.width: 1
-            border.color: Theme.line
-        }
-        delegate: MenuItem {
-            id: moreItem
-            objectName: "shelfAction_" + text
-            opacity: enabled ? 1 : 0.45
-            implicitHeight: root.height < 550 ? 31 : 36
-            implicitWidth: 220
-            contentItem: Row {
-                spacing: 10
-                leftPadding: 8
-                anchors.verticalCenter: parent.verticalCenter
-                Icon {
-                    name: moreItem.action && moreItem.action.iconName ? moreItem.action.iconName : "chevron_right"
-                    size: 15
-                    color: Theme.inkSoft
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                    text: moreItem.text
-                    color: Theme.ink
-                    font.family: Theme.uiFont
-                    font.pixelSize: 13
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-            }
-            background: Rectangle { radius: 8; color: moreItem.highlighted ? Theme.bgDeep : "transparent" }
-        }
-        Action {
-            text: qsTranslate("MoRead", "批量管理…")
-            property string iconName: "check"
-            enabled: library.count > 0
-            onTriggered: { root.ftsOpen = false; root.batchMode = true; root.forceActiveFocus() }
-        }
-        Action { text: qsTranslate("MoRead", "设置与语言…    Ctrl+,"); property string iconName: "settings_2"; onTriggered: root.settingsRequested() }
-        Action {
-            objectName: "shelfInspect"
-            text: qsTranslate("MoRead", "文档检查…  Ctrl+Shift+I")
-            property string iconName: "scan_text"
-            onTriggered: { root.ftsOpen = false; root.inspectionRequested("") }
-        }
-        Action { text: qsTranslate("MoRead", "导入文件夹…"); enabled: !library.loadError; property string iconName: "folder_open"; onTriggered: folderDialog.open() }
-        Action { text: qsTranslate("MoRead", "以引用方式导入（不复制文件）…"); enabled: !library.loadError; property string iconName: "external_link"; onTriggered: linkDialog.open() }
-        Action { text: qsTranslate("MoRead", "书库全文搜索…  Ctrl+Shift+F"); property string iconName: "search"; onTriggered: root.toggleFts() }
-        Action {
-            text: qsTranslate("MoRead", "笔记、文献与离线词典…")
-            enabled: !library.loadError
-            property string iconName: "book_marked"
-            onTriggered: { root.ftsOpen = false; study.open() }
-        }
-        Action {
-            text: qsTranslate("MoRead", "OPDS 与 WebDAV…")
-            enabled: !library.busy && !library.loadError
-            property string iconName: "external_link"
-            onTriggered: { root.ftsOpen = false; catalogCenter.open() }
-        }
-        Action {
-            objectName: "libraryCheckUpdates"
-            text: qsTranslate("MoRead", "检查更新…")
-            property string iconName: "rotate_ccw"
-            onTriggered: root.checkUpdatesRequested()
-        }
-        MenuSeparator {}
-        Action {
-            text: qsTranslate("MoRead", "新建分类…")
-            enabled: !library.loadError
-            property string iconName: "layers"
-            onTriggered: { newCollectionDialog.open(); Qt.callLater(function() { newCollectionInput.forceActiveFocus() }) }
-        }
-        Action {
-            text: qsTranslate("MoRead", "分类与标签筛选…")
-            property string iconName: "list_tree"
-            onTriggered: categoryDialog.open()
-        }
-        Action {
-            text: qsTranslate("MoRead", "清除全部筛选")
-            property string iconName: "x"
-            onTriggered: root.resetFilters()
-        }
-        MenuSeparator {}
-        Action {
-            text: qsTranslate("MoRead", "备份书库")
-            enabled: !library.loadError
-            property string iconName: "upload"
-            onTriggered: library.backupAuto()
-        }
-        Action { text: qsTranslate("MoRead", "从备份恢复…"); property string iconName: "rotate_ccw"; onTriggered: restoreDialog.open() }
-        Action {
-            text: qsTranslate("MoRead", "导出书库为 JSON")
-            enabled: !library.loadError
-            property string iconName: "file_text"
-            onTriggered: library.exportJson()
-        }
-        Action {
-            text: qsTranslate("MoRead", "检测丢失的书籍文件")
-            enabled: !library.loadError
-            property string iconName: "circle_alert"
-            onTriggered: {
-                var n = library.scanMissing()
-                root.toast(n > 0 ? (qsTranslate("MoRead", "发现 ") + n + qsTranslate("MoRead", " 本书的文件已丢失或移动")) : qsTranslate("MoRead", "所有书籍文件都在原位置"), n > 0 ? "circle_alert" : "circle_check")
-            }
-        }
-        Action {
-            text: qsTranslate("MoRead", "打开书库目录")
-            property string iconName: "folder_open"
-            onTriggered: if (!library.openDataFolder()) root.toast(qsTranslate("MoRead", "无法打开书库目录"), "info")
-        }
+        objectName: "libraryTools"
+        tones: ({paper:Theme.surface, paperEdge:Theme.line, accent:Theme.accent, text:Theme.ink, muted:Theme.muted, dark:false})
+        groups: [
+            { name: qsTranslate("MoRead", "书库管理"), symbol:"library", items: [
+                root.management(qsTranslate("MoRead", "批量管理…"), "check", ()=>{ root.ftsOpen = false; root.batchMode = true; root.forceActiveFocus() }, library.count > 0),
+                root.management(qsTranslate("MoRead", "新建分类…"), "layers", ()=>{ newCollectionDialog.open(); Qt.callLater(()=>newCollectionInput.forceActiveFocus()) }, !library.loadError),
+                root.management(qsTranslate("MoRead", "分类与标签筛选…"), "list_tree", ()=>categoryDialog.open()),
+                root.management(qsTranslate("MoRead", "清除全部筛选"), "x", ()=>root.resetFilters()),
+                root.management(qsTranslate("MoRead", "检测丢失的书籍文件"), "circle_alert", ()=>root.checkMissing(), !library.loadError),
+                root.management(qsTranslate("MoRead", "OPDS 与 WebDAV…"), "external_link", ()=>{ root.ftsOpen = false; catalogCenter.open() }, !library.busy && !library.loadError),
+                root.management(qsTranslate("MoRead", "打开书库目录"), "folder_open", ()=>{ if (!library.openDataFolder()) root.toast(qsTranslate("MoRead", "无法打开书库目录"),"info") })
+            ]},
+            { name: qsTranslate("MoRead", "导入与备份"), symbol:"folder_open", items: [
+                root.management(qsTranslate("MoRead", "导入图书"), "plus", ()=>importDialog.open(), !library.loadError && !library.busy, "Ctrl+O"),
+                root.management(qsTranslate("MoRead", "导入文件夹…"), "folder_open", ()=>folderDialog.open(), !library.loadError),
+                root.management(qsTranslate("MoRead", "以引用方式导入（不复制文件）…"), "external_link", ()=>linkDialog.open(), !library.loadError),
+                root.management(qsTranslate("MoRead", "备份书库"), "upload", ()=>library.backupAuto(), !library.loadError),
+                root.management(qsTranslate("MoRead", "从备份恢复…"), "rotate_ccw", ()=>restoreDialog.open()),
+                root.management(qsTranslate("MoRead", "导出书库为 JSON"), "file_text", ()=>library.exportJson(), !library.loadError)
+            ]},
+            { name: qsTranslate("MoRead", "搜索与研读"), symbol:"book_marked", items: [
+                root.management(qsTranslate("MoRead", "书库全文搜索"), "search", ()=>root.toggleFts(), true, "Ctrl+Shift+F"),
+                { key:"structures", label:library.lite ? qsTranslate("MoRead", "Word 表格") : qsTranslate("MoRead", "表格与公式"), symbol:"layout_grid",
+                  detail:library.lite ? qsTranslate("MoRead", "检索 DOCX 单元格，按列统计并对照") : qsTranslate("MoRead", "检索书库中已提取的表格与 LaTeX"),
+                  run:()=>{root.ftsOpen=false; structures.open()} },
+                root.management(qsTranslate("MoRead", "文档检查"), "scan_text", ()=>{root.ftsOpen = false; root.inspectionRequested("")}, true, "Ctrl+Shift+I"),
+                root.management(qsTranslate("MoRead", "笔记、文献与离线词典…"), "book_marked", ()=>{root.ftsOpen=false; study.open()}, !library.loadError)
+            ]},
+            { name: qsTranslate("MoRead", "设置"), symbol:"settings_2", items: [
+                root.management(qsTranslate("MoRead", "设置与语言"), "settings_2", ()=>root.settingsRequested(), true, "Ctrl+,"),
+                root.management(qsTranslate("MoRead", "检查更新…"), "rotate_ccw", ()=>root.checkUpdatesRequested())
+            ]}
+        ]
     }
 
     FolderDialog {
@@ -1801,6 +1559,11 @@ Item {
         }
     }
 
+    Shortcut {
+        sequence: "Ctrl+K"
+        enabled: root.visible && !root.batchMode && !root.dialogVisible
+        onActivated: moreMenu.showAt(moreButton)
+    }
     Shortcut {
         sequence: "Ctrl+A"
         enabled: root.visible && root.batchMode && !root.dialogVisible

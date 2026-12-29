@@ -1,5 +1,6 @@
 #include "core/UiText.h"
 #include "LibraryModel.h"
+#include "AnnotationColors.h"
 #include "CitationLookup.h"
 #include "OcrService.h"
 #include "CatalogClient.h"
@@ -125,6 +126,7 @@ LibraryModel::~LibraryModel()
 void LibraryModel::stopIndexing()
 {
     m_stopIndex.request_stop();
+    m_stopStructures.request_stop();
     m_stopQuery.request_stop();
     m_tasks.drain();
     m_pendingIndexes.clear();
@@ -165,7 +167,8 @@ bool LibraryModel::indexBookText(const BookRecord &record, const BookData *impor
     if (!file.isFile())
         return false;
     const int version = record.format == QStringLiteral("txt") ? 3 : record.format == QStringLiteral("pdf") ? 4 : 2;
-    const QString stamp = QStringLiteral("%1:%2:%3").arg(version).arg(file.size()).arg(file.lastModified().toMSecsSinceEpoch());
+    const QString stamp = record.format == u"docx" ? LibraryStore::docxRevision(path)
+        : QStringLiteral("%1:%2:%3").arg(version).arg(file.size()).arg(file.lastModified().toMSecsSinceEpoch());
     if (!imported && !force && LibraryStore::searchIndexCurrent(id, stamp))
         return false;
 
@@ -211,7 +214,7 @@ bool LibraryModel::indexBookText(const BookRecord &record, const BookData *impor
                     body = htmlToPlainText(html);
                     if (chapter.separateTitle) body.prepend(chapter.title + QLatin1Char('\n'));
                     return !token.stop_requested();
-                }, stamp, workerDb);
+                }, stamp, workerDb, book);
         } catch (const std::exception &e) {
             qWarning() << "Could not index book" << id << e.what();
             return false;
@@ -1763,7 +1766,7 @@ bool LibraryModel::checkAnnotationWrite(int index, bool saved, bool conflict)
     return false;
 }
 
-bool LibraryModel::updateAnnotationNote(const QString &id, const QString &annotationId, const QString &note)
+bool LibraryModel::updateAnnotationNote(const QString &id, const QString &annotationId, const QString &note, const QString &color)
 {
     const int idx = recordIndexById(id);
     if (idx < 0)
@@ -1773,6 +1776,10 @@ bool LibraryModel::updateAnnotationNote(const QString &id, const QString &annota
             continue;
         AnnotationRecord changed = a;
         changed.note = note;
+        if (!color.isEmpty() && color != a.color) {
+            changed.color = AnnotationColors::normalized(color);
+            if (changed.color.isEmpty()) return false;
+        }
         if (note.trimmed().isEmpty() && a.type == QStringLiteral("note"))
             changed.type = QStringLiteral("highlight");
         bool conflict = false;

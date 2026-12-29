@@ -14,7 +14,7 @@ namespace mread {
 class ReadingTasks
 {
 public:
-    enum Class { Search, VisiblePage, Import, Index, Prefetch, Count };
+    enum Class { Search, VisiblePage, Structure, Import, Index, Prefetch, Count };
     using Task = std::function<void()>;
     ReadingTasks()
     {
@@ -28,7 +28,7 @@ public:
         QMutexLocker lock(&mutex);
         if (draining) return;
         // Only the most recent text in the library search box matters.
-        if (kind == Search) queues[kind].clear();
+        if (kind == Search || kind == Structure) queues[kind].clear();
         queues[kind].enqueue(std::move(work));
         dispatch();
     }

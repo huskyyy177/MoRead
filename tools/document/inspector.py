@@ -325,6 +325,7 @@ class Session:
 
     def begin(self, index, name=''):
         self._page = index
+        self._scan_entry = None
         self._objects = []
         self._length = 0
         if name:
@@ -366,7 +367,7 @@ class Session:
                 row['trailingSpace'] = True
         self._length += len(body)
         self.text_size += len(body)
-        group_map = {'covered': 'cover', 'coveredImage': 'cover', 'scanText': 'ocr',
+        group_map = {'covered': 'cover', 'coveredImage': 'cover',
                      'hiddenLayer': 'layers', 'direction': 'object', 'zeroWidth': 'object',
                      'generatedText': 'object'}
         reasons = list(dict.fromkeys(r for r in (*reasons, self.review_reason) if r))
@@ -381,6 +382,19 @@ class Session:
         if reasons:
             row['reasons'] = reasons
             for code in reasons:
+                # One navigation entry per scan page, while counts and the
+                # object inspector retain every run. A word per finding can
+                # otherwise exhaust the report before later safety alerts.
+                if code == 'scanText':
+                    if self._scan_entry is not None:
+                        self.counts['ocr'] += 1
+                        self._scan_entry['facts']['count'] += 1
+                    else:
+                        before = len(self.findings)
+                        self.find('ocr', code, self._page, row, count=1)
+                        if len(self.findings) > before:
+                            self._scan_entry = self.findings[-1]
+                    continue
                 self.find(group_map.get(code, 'hidden'), code, self._page, row)
         for code in sensitive(value):
             row['sensitive'] = True

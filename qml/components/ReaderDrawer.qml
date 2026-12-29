@@ -46,10 +46,7 @@ Item {
     }
 
     function annotColor(key) {
-        if (key === "green") return root.tc.dark ? "#7BC892" : "#2F8F5B"
-        if (key === "blue") return root.tc.dark ? "#79B8EE" : "#2F75B8"
-        if (key === "pink") return root.tc.dark ? "#EE8FAE" : "#C24E7B"
-        return root.tc.dark ? "#E8C15C" : "#C08A18"
+        return root.engine ? root.engine.swatchColor(key, root.tc.dark) : root.tc.accent
     }
 
     z: 40
@@ -875,7 +872,7 @@ Item {
                                             id: annotTypeText
                                             anchors.centerIn: parent
                                             text: modelData.typeLabel || qsTranslate("MoRead", "高亮")
-                                            color: root.annotColor(modelData.color || "yellow")
+                                            color: root.tc.text
                                             font.family: Theme.uiFont
                                             font.pixelSize: 10
                                             font.weight: Font.DemiBold
@@ -945,13 +942,13 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 2
                                 IconButton {
-                                    icon: "type"
+                                    icon: "feather"
                                     objectName: "editAnnotation_" + modelData.id
                                     buttonSize: 30
                                     iconSize: 15
                                     iconColor: root.tc.muted
                                     hoverBg: root.hoverColor
-                                    tooltip: qsTranslate("MoRead", "编辑笔记")
+                                    tooltip: qsTranslate("MoRead", "修改颜色或笔记")
                                     onClicked: root.noteEditRequested(modelData.id, modelData.note || "",
                                                                       modelData.color || "yellow",
                                                                       modelData.text || "", modelData.location || "")
@@ -1837,7 +1834,7 @@ Item {
                     Item { width: 1; height: 22 }
                     PillButton {
                         compact: true
-                        text: qsTranslate("MoRead", "应用设置 · 侧栏、翻译与缓存")
+                        text: (library.lite ? qsTranslate("MoRead", "应用设置 · 侧栏与缓存") : qsTranslate("MoRead", "应用设置 · 侧栏、翻译与缓存"))
                         icon: "settings_2"
                         onClicked: root.settingsRequested()
                     }

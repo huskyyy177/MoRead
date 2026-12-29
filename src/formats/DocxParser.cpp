@@ -273,6 +273,8 @@ private:
     QString m_curTitle;
     QHash<QString, QString> notes;
     QString m_curHtml;
+    QStringList m_tables;
+    int m_tableBudget = 1024 * 1024;
     int m_curBlocks = 0;
     QHash<QString, int> m_curAnchors;
     QStringList m_pendingAnchors;
@@ -300,6 +302,7 @@ private:
         ch.blockCount = m_curBlocks;
         ch.anchorBlocks = m_curAnchors;
         ch.footnotes = notes;
+        ch.tables.swap(m_tables);
         m_book.chapters.append(ch);
         m_curBlocks = 0;
         m_curHtml.clear();
@@ -619,7 +622,7 @@ private:
 
     QString tableHtml(const QDomElement &tbl, int &blocks, int depth = 0)
     {
-        struct Cell { int span, rows; QString body, attrs; };
+        struct Cell { int span, rows; QString body, attrs; int column; };
         QList<int> widths;
         qint64 totalWidth = 0;
         for (const auto &col : childEls(firstChildEl(tbl, QStringLiteral("tblGrid")), QStringLiteral("gridCol"))) {
@@ -668,11 +671,37 @@ private:
                 const auto align = attrVal(firstChildEl(tcPr, QStringLiteral("vAlign")), QStringLiteral("val"));
                 if (align == QStringLiteral("center")) attrs += QStringLiteral(" valign=\"middle\"");
                 else if (align == QStringLiteral("bottom")) attrs += QStringLiteral(" valign=\"bottom\"");
-                line.append({cols, 1, content, attrs});
+                line.append({cols, 1, content, attrs, column});
                 ++blocks;
                 column += cols;
             }
             rows.append(line);
+        }
+        // Reuse the parsed grid. Only the top-left cell of a merge holds
+        // text. Skipped cells remain empty so later numbers keep their column.
+        // Nested layouts are unsuitable for flat column statistics.
+        if (depth == 0 && rows.size() <= 4096 && m_tables.size() < 300 && m_tableBudget > 0) {
+            QString tsv;
+            bool valid = true;
+            for (const auto &row : std::as_const(rows)) {
+                int col = 0;
+                for (const auto &cell : row) {
+                    if (cell.column + cell.span > 256 || cell.body.contains(QStringLiteral("<table "))) {
+                        valid = false;
+                        break;
+                    }
+                    while (col < cell.column) { tsv.append(QLatin1Char('\t')); ++col; }
+                    tsv += collapseWhitespace(stripHtml(cell.body));
+                    if (tsv.size() > 64000 || tsv.size() > m_tableBudget) { valid = false; break; }
+                }
+                if (!valid) break;
+                tsv.append(QLatin1Char('\n'));
+            }
+            if (valid && !tsv.trimmed().isEmpty()) {
+                tsv.chop(1);
+                m_tableBudget -= int(tsv.size());
+                m_tables.append(tsv);
+            }
         }
         QString table = QStringLiteral("<table border=\"1\" cellspacing=\"0\" cellpadding=\"6\" width=\"100%\">");
         for (int i = 0; i < rows.size(); ++i) {

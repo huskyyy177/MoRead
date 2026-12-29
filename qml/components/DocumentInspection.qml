@@ -66,7 +66,7 @@ Popup {
         [], ["all", "hidden", "cover", "layers", "ocr", "object"],
         ["all", "text", "image", "vector", "rectangle", "cover", "transparent", "overprint", "shade", "stencil", "alternative", "annotation", "field", "layers"],
         ["all", "prompt", "sensitive"], targetPress ? ["all","printConflicts","printManual"] : ["all", "fontMissing", "imageDpi"],
-        ["all", "unconfirmed", "scanMatch", "match", "visualRisks", "visualMissing"]
+        ["all", "unconfirmed", "nearMatch", "scanMatch", "match", "visualRisks", "visualMissing"]
     ]
     readonly property var filters: groups[section] || []
     readonly property string currentFilter: filters[filterIndex] || "all"
@@ -230,6 +230,8 @@ Popup {
             + "  ·  " + (entry.layer.enabled ? qsTranslate("MoRead", "默认显示") : qsTranslate("MoRead", "默认隐藏")) + "  ·  " + entry.layer.name
         const obj = entry.obj || (entry.page === number && entry.index >= 0 ? objects[entry.index] : null)
         let value = location(entry.page)
+        if (entry.group === "ocr" && entry.facts?.count)
+            return value + "  ·  " + qsTranslate("MoRead", "%1 段检索文字").arg(entry.facts.count)
         if (entry.severity) value += "  ·  " + label(entry.severity === "conflict" ? "printConflicts" : "printManual")
         if (entry.index >= 0) value += "  ·  #" + (entry.index+1)
         if (entry.facts && entry.facts.fragments > 1)
@@ -640,8 +642,8 @@ Popup {
             visible: root.ready
             spacing: 4
             Repeater {
-                model: [qsTranslate("MoRead", "安全与属性"), qsTranslate("MoRead", "隐藏内容"),
-                        qsTranslate("MoRead", "对象与图层"), qsTranslate("MoRead", "AI 与隐私"),
+                model: [qsTranslate("MoRead", "安全与属性"), root.pdf ? qsTranslate("MoRead", "文字与遮挡") : qsTranslate("MoRead", "隐藏内容"),
+                        qsTranslate("MoRead", "对象与图层"), (library.lite ? qsTranslate("MoRead", "指令与隐私") : qsTranslate("MoRead", "AI 与隐私")),
                         qsTranslate("MoRead", "印前分析"), qsTranslate("MoRead", "OCR 对照")]
                 Nav {
                     required property string modelData
@@ -649,7 +651,7 @@ Popup {
                     objectName: "inspectionSection_" + index
                     text: modelData
                     selected: root.section === index
-                    visible: index === 0 || (root.report.preview === true && root.sec.copy === true && (root.pdf || index < 4))
+                    visible: index === 0 || ((!library.lite || index !== 5) && root.report.preview === true && root.sec.copy === true && (root.pdf || index < 4))
                     Layout.minimumWidth: 0
                     Layout.fillWidth: root.narrow
                     onClicked: root.switchSection(index)
@@ -744,6 +746,17 @@ Popup {
                                 }
                             }
                         }
+                        Small {
+                            objectName: "inspectionCount_ocr"
+                            visible: !!root.counts.ocr && root.sec.copy === true
+                            Layout.fillWidth: true
+                            text: qsTranslate("MoRead", "扫描检索层 · %1 段").arg(root.counts.ocr || 0)
+                            onClicked: root.switchSection(1, "ocr")
+                        }
+                        Hint {
+                            visible: !!root.counts.ocr && root.sec.copy === true
+                            text: qsTranslate("MoRead", "页面上的字来自扫描图。另存的文字层用于搜索和选字，内容可能有识别误差。")
+                        }
                         Repeater {
                             model: root.report.warnings || []
                             Hint { required property string modelData; text: root.label(modelData); color: root.amber }
@@ -836,7 +849,7 @@ Popup {
                                 required property string modelData
                                 name: root.label(modelData)
                                 warn: (root.report.flaggedMetadata || []).includes(modelData)
-                                value: warn ? qsTranslate("MoRead", "已隔离，可到「AI 与隐私」查看") : (root.report.metadata || ({}))[modelData] || ""
+                                value: warn ? (library.lite ? qsTranslate("MoRead", "已隔离，可到「指令与隐私」查看") : qsTranslate("MoRead", "已隔离，可到「AI 与隐私」查看")) : (root.report.metadata || ({}))[modelData] || ""
                             }
                         }
                         Repeater {
@@ -859,9 +872,11 @@ Popup {
                     spacing: 9
                     Hint {
                         visible: !!text
-                        text: root.section === 1 ? qsTranslate("MoRead", "遮挡按对象位置和绘制顺序推断。已删除的文字和被替换的图像像素无法恢复。")
+                        text: root.section === 1 && root.currentFilter === "ocr" ?
+                                qsTranslate("MoRead", "按页列出扫描检索层。选择一页可查看首段，逐段查看请用「对象与图层」。")
+                            : root.section === 1 ? qsTranslate("MoRead", "遮挡按对象位置和绘制顺序推断。已删除的文字和被替换的图像像素无法恢复。")
                             : root.section === 2 ? qsTranslate("MoRead", "选择图层可切换预览。对象清单和检测结果始终基于文件的默认状态。")
-                            : root.section === 3 ? qsTranslate("MoRead", "已隔离 %1 段文字。指令依靠本地规则识别，可能误报或漏报，请人工核对。").arg(root.report.quarantined || 0)
+                            : root.section === 3 ? qsTranslate("MoRead", "默认筛选已排除 %1 段文字，含未核对的检索层。指令和敏感信息请人工核对。").arg(root.report.quarantined || 0)
                             : root.section === 4 ? (root.targetPress
                                 ? qsTranslate("MoRead", "按选定标准筛查常见冲突。结果不等于 ISO 合规认证，专色、陷印与印刷条件需人工核对。")
                                 : qsTranslate("MoRead", "墨量按预览分辨率估算。PDF/X 声明不能证明合规。"))
@@ -899,9 +914,9 @@ Popup {
                                 : root.changedLayers ? qsTranslate("MoRead", "请恢复默认图层")
                                 : root.plate ? qsTranslate("MoRead", "请切回原色")
                                 : !root.canCompare ? qsTranslate("MoRead", "本页没有可对照的文字或图像")
-                                : root.comparison.checked === undefined ? qsTranslate("MoRead", "仅使用原色页面")
-                                : qsTranslate("MoRead", "吻合 %1 · 其中 OCR 层 %2 · 未印证 %3")
-                                  .arg(root.comparison.matches).arg(root.comparison.scanMatches).arg(root.comparison.misses)
+                                : root.comparison.checked === undefined ? qsTranslate("MoRead", "尚未对照此页。")
+                                : qsTranslate("MoRead", "吻合 %1 · 近似 %2 · 未印证 %3")
+                                  .arg(root.comparison.exact).arg(root.comparison.approximate).arg(root.comparison.misses)
                         }
                     }
                     Hint {
@@ -1128,7 +1143,7 @@ Popup {
                             required property int index
                             objectName: "inspectionRow_" + index
                             readonly property bool chosen: (root.selection.original || root.selection) === modelData
-                            readonly property bool alert: modelData.group === "prompt" || modelData.code === "unconfirmed" || modelData.severity === "conflict"
+                            readonly property bool alert: modelData.group === "prompt" || modelData.severity === "conflict"
                             width: results.width - 10
                             height: 63
                             padding: 10
@@ -1140,7 +1155,9 @@ Popup {
                                     Layout.preferredWidth: 4
                                     Layout.preferredHeight: 32
                                     radius: 2
-                                    color: resultRow.alert ? Theme.danger : resultRow.chosen ? Theme.accent : Theme.gold
+                                    color: resultRow.alert ? Theme.danger
+                                         : resultRow.chosen || resultRow.modelData.group === "ocr"
+                                           || ["scanMatch","match"].includes(resultRow.modelData.code) ? Theme.accent : Theme.gold
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
@@ -1564,7 +1581,7 @@ Popup {
                                 Hint { visible: !!text; text: root.detail(root.selected) || root.detail(root.selection.facts || ({})) || root.rowInfo(root.selection) }
                                 Hint {
                                     visible: !!root.selected.reasons
-                                    color: root.amber
+                                    color: root.selected.reasons?.length === 1 && root.selected.reasons[0] === "scanText" ? Theme.accent : root.amber
                                     text: (root.selected.reasons || []).map(k => root.label(k)).join(" · ")
                                 }
                             }

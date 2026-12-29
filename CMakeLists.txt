@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(MoRead VERSION 1.6.0 LANGUAGES CXX)
+project(MoRead VERSION 1.7.1 LANGUAGES CXX)
 
 # Ninja compares the /showIncludes prefix byte for byte. Some Chinese MSVC
-# installations report an extra space when CMake probes a nested include.
-if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja" AND CMAKE_CXX_CL_SHOWINCLUDES_PREFIX MATCHES "^注意:")
+# installations report an extra space when CMake probes a nested include or
+# decode the UTF-8 probe as CP936 when configuring in a UTF-8 console.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja" AND CMAKE_CXX_CL_SHOWINCLUDES_PREFIX MATCHES "^(注意|娉ㄦ剰):")
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "注意: 包含文件: ")
 endif()
 
@@ -31,6 +32,27 @@ qt_standard_project_setup(REQUIRES 6.8)
 
 option(MOREAD_SANITIZE "Enable AddressSanitizer + UndefinedBehaviorSanitizer (GCC/Clang)" OFF)
 option(MOREAD_BUILD_FUZZERS "Build libFuzzer targets for the container parsers (Clang only)" OFF)
+option(MOREAD_LITE "Build MoRead Lite without OCR, embeddings, generation or machine translation" OFF)
+set(MOREAD_COMMON_DIR "${CMAKE_BINARY_DIR}" CACHE PATH "Prepared non-AI Windows components shared across editions")
+if(NOT IS_ABSOLUTE "${MOREAD_COMMON_DIR}")
+    cmake_path(ABSOLUTE_PATH MOREAD_COMMON_DIR BASE_DIRECTORY "${CMAKE_SOURCE_DIR}" NORMALIZE)
+    set(MOREAD_COMMON_DIR "${MOREAD_COMMON_DIR}" CACHE PATH "Shared Windows components" FORCE)
+endif()
+if(MOREAD_LITE)
+    # Normal variables shadow even previously cached ON options.
+    set(MOREAD_OCR OFF)
+    set(MOREAD_LOCAL_TRANSLATION OFF)
+    if(MSVC AND NOT MOREAD_COMMON_DIR STREQUAL CMAKE_BINARY_DIR)
+        set(MOREAD_NATIVE_ROOT "${MOREAD_COMMON_DIR}" CACHE PATH "Native format SDK")
+        set(MOREAD_PDFIUM_ROOT "${MOREAD_COMMON_DIR}/pdfium" CACHE PATH "PDFium SDK")
+        foreach(part webview document/runtime validation moread_comics.dll 7zip-src/DOC 7zip-src/CPP 7zip-src/C)
+            if(EXISTS "${MOREAD_COMMON_DIR}/${part}")
+                get_filename_component(parent "${part}" DIRECTORY)
+                file(COPY "${MOREAD_COMMON_DIR}/${part}" DESTINATION "${CMAKE_BINARY_DIR}/${parent}")
+            endif()
+        endforeach()
+    endif()
+endif()
 if(MOREAD_SANITIZE AND NOT MSVC)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
     add_link_options(-fsanitize=address,undefined)
@@ -104,6 +126,8 @@ set(MOREAD_SOURCES
     src/core/CitationLookup.cpp
     src/core/CitationLookup.h
     src/core/LibraryStudy.cpp
+    src/core/LibraryStructures.cpp
+    src/core/TablePreview.h
     src/core/LocalDictionary.cpp
     src/core/LocalDictionary.h
     src/core/CatalogClient.h
@@ -125,6 +149,8 @@ set(MOREAD_SOURCES
     src/core/ResearchIndex.cpp
     src/core/ResearchIndex.h
     src/core/ResearchReferences.cpp
+    src/core/TextDifference.h
+    src/core/TextDifference.cpp
     src/core/PdfDifference.cpp
     src/core/PdfDifference.h
     src/core/PdfTrust.cpp
@@ -146,11 +172,14 @@ set(MOREAD_SOURCES
     src/core/PdfTextLayer.cpp
     src/core/PdfTextLayer.h
     src/core/PdfWorkspace.cpp
+    src/core/AnnotationColors.h
+    src/core/AnnotationGeometry.h
     src/core/ReaderEngine.h
     src/core/ReadChannel.h
     src/core/ReadChannel.cpp
     src/core/PdfReadSession.h
     src/core/PdfReadSession.cpp
+    src/core/WordLayerWire.h
     src/core/ReadPdfBackend.h
     src/core/ReadPdfBackend.cpp
     src/core/ReaderEngine.cpp
@@ -166,7 +195,14 @@ set(MOREAD_SOURCES
     src/core/ReaderPdf.cpp
 )
 
+if(MOREAD_LITE)
+    list(REMOVE_ITEM MOREAD_SOURCES src/core/TranslationClient.cpp src/core/TranslationClient.h
+        src/core/BilingualBook.cpp src/core/BilingualBook.h)
+endif()
 add_library(moread_core STATIC ${MOREAD_SOURCES})
+if(MOREAD_LITE)
+    target_compile_definitions(moread_core PUBLIC MOREAD_LITE=1)
+endif()
 qt_add_lrelease(TS_FILES translations/moread_en.ts QM_FILES_OUTPUT_VARIABLE mo_translations)
 qt_add_resources(moread_core moread_translations
     PREFIX "/moread/i18n" BASE "${CMAKE_CURRENT_BINARY_DIR}" FILES ${mo_translations})
@@ -248,7 +284,7 @@ if(MSVC AND MOREAD_TRANSLATION_ENABLED AND TARGET Qt6::CorePrivate)
         "$<TARGET_PROPERTY:Qt6::CorePrivate,INTERFACE_INCLUDE_DIRECTORIES>")
 endif()
 set(MOREAD_RESEARCH_ENABLED OFF CACHE INTERNAL "Local multilingual retrieval")
-if(MOREAD_OCR_ENABLED AND MOREAD_TRANSLATION_ENABLED AND EXISTS "${CMAKE_BINARY_DIR}/research/e5-small-int8.onnx"
+if(NOT MOREAD_LITE AND MOREAD_OCR_ENABLED AND MOREAD_TRANSLATION_ENABLED AND EXISTS "${CMAKE_BINARY_DIR}/research/e5-small-int8.onnx"
    AND EXISTS "${CMAKE_BINARY_DIR}/research/sentencepiece.bpe.model")
     set(MOREAD_RESEARCH_ENABLED ON CACHE INTERNAL "Local multilingual retrieval")
     set_property(SOURCE src/core/ResearchIndex.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${MOREAD_TRANSLATION_ROOT}/sentencepiece-0.2.1/src")
@@ -335,7 +371,19 @@ if(MSVC)
 endif()
 
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND MOREAD_LITE)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
+    add_executable(moread_lite_tests tests/test_lite.cpp src/core/PageItem.cpp src/core/PageItem.h)
+    target_link_libraries(moread_lite_tests PRIVATE moread_core Qt6::Test Qt6::Quick Qt6::QuickControls2 Qt6::Qml)
+    target_compile_definitions(moread_lite_tests PRIVATE MOREAD_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    if(MSVC)
+        target_compile_options(moread_lite_tests PRIVATE /utf-8 /bigobj)
+    endif()
+    add_dependencies(moread_lite_tests MoRead)
+    add_test(NAME moread_lite_tests COMMAND moread_lite_tests)
+    set_tests_properties(moread_lite_tests PROPERTIES ENVIRONMENT
+        "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts" TIMEOUT 120)
+elseif(BUILD_TESTING)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
     add_test(NAME moread_sdk_contract COMMAND moread_sdk check
         "${CMAKE_CURRENT_SOURCE_DIR}/examples/field-notes.moread.json")

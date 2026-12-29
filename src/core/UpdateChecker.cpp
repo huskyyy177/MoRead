@@ -45,7 +45,11 @@ ReleaseInfo ReleaseInfo::parse(const QByteArray &json, const QString &installed)
     if (date.isValid()) info.published = date.toLocalTime().date().toString(Qt::ISODate);
     info.notes = data.value(u"body").toString().trimmed();
     if (info.notes.size() > 3500) info.notes = info.notes.left(3500) + QStringLiteral("…");
+#ifdef MOREAD_LITE
+    const auto filename = QStringLiteral("MoRead-Lite-%1-win64.zip").arg(info.version);
+#else
     const auto filename = QStringLiteral("MoRead-%1-win64.zip").arg(info.version);
+#endif
     const QUrl expected(releases + QStringLiteral("/download/") + tag + QLatin1Char('/') + filename);
     const auto assets = data.value(u"assets").toArray();
     for (const auto &asset : assets) {

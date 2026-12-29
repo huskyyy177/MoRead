@@ -33,6 +33,7 @@ class ResearchDesk final : public QObject {
     Q_PROPERTY(bool kept READ kept NOTIFY resultsChanged)
     Q_PROPERTY(bool combined READ combined NOTIFY resultsChanged)
     Q_PROPERTY(QVariantMap topics READ topics NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantMap comparison READ comparison NOTIFY resultsChanged)
     Q_PROPERTY(QVariantMap spoken READ spoken NOTIFY speechChanged)
     Q_PROPERTY(bool paused READ paused NOTIFY speechChanged)
     Q_PROPERTY(bool speaking READ speaking NOTIFY speechChanged)
@@ -60,6 +61,9 @@ public:
     bool kept() const { return m_keep; }
     bool combined() const { return bool(m_group) && !m_topics.isEmpty(); }
     QVariantMap topics() const { return combined() ? m_topics : m_overview; }
+    QVariantMap comparison() const { return m_comparison; }
+    Q_INVOKABLE bool comparePassages(int original,int revision);
+    Q_INVOKABLE bool saveComparison(const QString &target);
     Q_INVOKABLE bool keepCurrent(bool keep);
     Q_INVOKABLE bool forgetDocument(int number);
     Q_INVOKABLE bool combine(bool enabled);
@@ -116,7 +120,7 @@ private:
     std::shared_ptr<ResearchIndex> m_index;
     QList<Volume> m_kept;
     std::shared_ptr<ResearchIndex> m_group;
-    QVariantMap m_topics;
+    QVariantMap m_topics,m_comparison;
     std::unique_ptr<Speech> m_speech;
     QTimer m_timer;
     std::stop_source m_stop;

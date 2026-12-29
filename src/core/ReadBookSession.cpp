@@ -1,4 +1,5 @@
 #include "ReadBookSession.h"
+#include "WordLayerWire.h"
 #include "ReadChannel.h"
 #include "LocalAssets.h"
 #include "UiText.h"
@@ -142,6 +143,16 @@ Chapter chapter(const QJsonObject &v,const BookData &book)
     c.title=v[u"title"_s].toString();
     if (c.title==u"source") c.title=book.title;
     c.html=v[u"html"_s].toString();
+    if (book.format==BookFormat::Docx) {
+        const auto tables=v[u"tables"_s].toArray();
+        qsizetype budget=1024*1024;
+        if (tables.size()>300) rejected();
+        for (const auto &row:tables) {
+            const auto tsv=row.toString();
+            if (tsv.isEmpty() || tsv.size()>64000 || (budget-=tsv.size())<0) rejected();
+            c.tables.append(tsv);
+        }
+    }
     c.blockCount=v[u"blocks"_s].toInt();
     if (c.blockCount<0 || c.blockCount>10000000) rejected();
     c.vertical=v[u"vertical"_s].toBool();
@@ -198,24 +209,7 @@ QByteArray encoded(const Worker &worker,const QString &cmd,const QString &key,qi
 WordLayer words(const Worker &worker,int page)
 {
     const auto r=worker->call({{u"cmd"_s,u"words"_s},{u"page"_s,page}});
-    WordLayer layer;
-    layer.text=r.value(u"text"_s).toString();
-    layer.rotation=r.value(u"rotation"_s).toInt();
-    layer.blocks=r.value(u"blocks"_s).toList();
-    const auto spans=r.value(u"spans"_s).toList();
-    if (layer.text.size()>4000000 || spans.size()>500000 || layer.rotation%90) return {};
-    int last=0;
-    for (const auto &entry:spans) {
-        const auto a=entry.toList();
-        if (a.size()!=7) return {};
-        const int first=a.at(0).toInt(),end=a.at(1).toInt();
-        const QRectF rect(a.at(2).toDouble(),a.at(3).toDouble(),a.at(4).toDouble(),a.at(5).toDouble());
-        if (first<last || end<=first || end>layer.text.size() || !rect.isValid() ||
-            !QRectF(-10,-10,21,21).contains(rect)) return {};
-        layer.spans.push_back({first,end,rect,a.at(6).toBool()});
-        last=first;
-    }
-    return layer;
+    return wire::decodeWords(r);
 }
 
 bool copyBundle(const Worker &worker,const QString &dest)

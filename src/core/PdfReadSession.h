@@ -1,5 +1,6 @@
 #pragma once
 #include "LibraryStore.h"
+#include "BookData.h"
 #include <QPdfDocument>
 #include <QUrl>
 #include <memory>
@@ -52,6 +53,7 @@ public:
     QVariantList outline() const;
     ReadLink linkAt(int page,const QPointF &point) const;
     ReadSelection getAllText(int page) const;
+    const WordLayer &selectionLayer(int page) const;
     bool pageText(int page,QString *text) const;
     ReadSelection getSelectionAtIndex(int page,int start,int length) const;
     ReadSelection getSelection(int page,QPointF first,QPointF last) const;
@@ -95,6 +97,8 @@ private:
     bool recipient=false;
     mutable QHash<int,QSizeF> sizes;
     mutable int textPage=-1;
+    mutable int glyphPage=-1;
+    mutable WordLayer glyphs;
     mutable ReadSelection cached;
 };
 } // namespace mread

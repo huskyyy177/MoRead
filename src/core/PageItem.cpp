@@ -414,14 +414,31 @@ QSGNode *PageItem::updatePaintNode(QSGNode *node, UpdatePaintNodeData *)
         return nullptr;
     }
     auto *scene = node ? static_cast<ReadingScene *>(node) : new ReadingScene;
+    scene->background->sync(window(), m_background.layers, m_background.revision);
+    scene->ink->sync(window(), m_handwriting.layers, m_handwriting.revision);
+    const auto shift = width() * m_direction;
+    if (m_animating && window()->rendererInterface()->graphicsApi() == QSGRendererInterface::Software) {
+        // Changing a child QSGTransformNode during a software page turn can
+        // lose the parent item's translation and clip, even after the turn.
+        // Composite the two cached rasters in stage coordinates instead.
+        PageLayers frame;
+        raster(frame, boundingRect(), m_cacheDpr, [&](QPainter &p) {
+            const auto slide = [&](const Frame &f, qreal dx, qreal alpha) {
+                p.setOpacity(alpha);
+                for (const auto &part : f.layers)
+                    p.drawImage(part.target.translated(dx, 0), part.bitmap, part.source.translated(part.crop.topLeft()));
+            };
+            slide(m_previous, -shift * m_progress * 0.11, 1 - m_progress * 0.92);
+            slide(m_page, shift * (1 - m_progress) * 0.15, qMin(1.0, m_progress * 1.25));
+        });
+        scene->page->sync(window(), frame, PageLayer::allocate());
+        return scene;
+    }
     if (m_animating && m_previous.revision && scene->page->revision == m_previous.revision)
         scene->beginTurn();
-    scene->background->sync(window(), m_background.layers, m_background.revision);
     scene->previous->sync(window(), m_previous.layers, m_previous.revision);
     scene->page->sync(window(), m_page.layers, m_page.revision);
-    scene->ink->sync(window(), m_handwriting.layers, m_handwriting.revision);
     if (m_animating) {
-        const auto shift = width() * m_direction;
         scene->previous->place(-shift * m_progress * 0.11, 1 - m_progress * 0.92);
         scene->page->place(shift * (1 - m_progress) * 0.15, qMin(1.0, m_progress * 1.25));
     } else {

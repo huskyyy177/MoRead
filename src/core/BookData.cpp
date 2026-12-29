@@ -4,6 +4,7 @@
 
 #include <QRegularExpression>
 #include <QSet>
+#include <limits>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -46,21 +47,37 @@ void BookData::applyFontAliases(QTextDocument *document) const
     }
 }
 
-int WordLayer::caret(const QPointF &point, bool clamp) const
+int WordLayer::nearestSpan(const QPointF &point, const QSizeF &page, bool clamp) const
 {
-    const Span *closest = nullptr;
-    qreal best = clamp ? 10.0 : 0.0007;
-    for (const auto &span : spans) {
+    int closest = -1;
+    qreal best = std::numeric_limits<qreal>::infinity();
+    for (int i = 0; i < spans.size(); ++i) {
+        const auto &span = spans[i];
         const auto &r = span.box;
-        const qreal dx = qBound(r.left(), point.x(), r.right()) - point.x();
-        const qreal dy = qBound(r.top(), point.y(), r.bottom()) - point.y();
-        const qreal dist = dx * dx + 4 * dy * dy;
+        if (r.isEmpty()) continue;
+        const auto dx = qAbs(qBound(r.left(), point.x(), r.right()) - point.x()) * page.width();
+        const auto dy = qAbs(qBound(r.top(), point.y(), r.bottom()) - point.y()) * page.height();
+        const auto along = span.vertical ? dy : dx;
+        const auto across = span.vertical ? dx : dy;
+        const auto em = span.vertical ? r.width()*page.width() : r.height()*page.height();
+        if (!clamp && (along > em*1.1 || across > em*.6)) continue;
+        // Hit a containing glyph before a nearby one. Compare centres for
+        // overlapping ink, and prefer the same line in inter-word gaps.
+        const auto cx = (point.x()-r.center().x()) * page.width();
+        const auto cy = (point.y()-r.center().y()) * page.height();
+        const auto dist = along*along + 4*across*across + .0001*(cx*cx + cy*cy);
         if (dist >= best) continue;
         best = dist;
-        closest = &span;
-        if (dist == 0) break;
+        closest = i;
     }
-    if (!closest) return -1;
+    return closest;
+}
+
+int WordLayer::caret(const QPointF &point, bool clamp, const QSizeF &page) const
+{
+    const int index = nearestSpan(point, page, clamp);
+    if (index < 0) return -1;
+    const auto *closest = &spans[index];
     const auto &r = closest->box;
     qreal ratio = qBound(0., closest->vertical ? (point.y() - r.top()) / r.height() : (point.x() - r.left()) / r.width(), 1.);
     const bool reversed = rotation == 180 || (rotation == 90 && !closest->vertical) || (rotation == 270 && closest->vertical);

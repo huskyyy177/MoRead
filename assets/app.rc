@@ -15,11 +15,16 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
+#ifdef MOREAD_LITE
+            VALUE "FileDescription", "MoRead Lite - Local eBook Reader\0"
+            VALUE "ProductName", "MoRead Lite\0"
+#else
             VALUE "FileDescription", "MoRead - Local eBook Reader\0"
+            VALUE "ProductName", "MoRead\0"
+#endif
             VALUE "FileVersion", MOREAD_VERSION
             VALUE "InternalName", "MoRead\0"
             VALUE "OriginalFilename", "MoRead.exe\0"
-            VALUE "ProductName", "MoRead\0"
             VALUE "ProductVersion", MOREAD_VERSION
         END
     END

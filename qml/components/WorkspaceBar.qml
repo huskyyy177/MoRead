@@ -36,11 +36,13 @@ Rectangle {
         anchors.rightMargin: 10
         spacing: 5
 
-        BarButton {
+        ReaderAction {
             objectName: "workspaceShelf"
-            active: bar.host.view === "library"
-            icon: "library"
-            tooltip: qsTranslate("MoRead", "书架 · 打开另一本书 (Ctrl+T)")
+            selected: bar.host.view === "library"
+            tones: bar.palette || ({paper: Theme.surface, accent: Theme.accent, text: Theme.ink, dark:false})
+            symbol: "library"
+            text: qsTranslate("MoRead", "书架")
+            hint: qsTranslate("MoRead", "书架 · 打开另一本书 (Ctrl+T)")
             onClicked: bar.host.showShelf()
         }
         ListView {
@@ -68,7 +70,7 @@ Rectangle {
                 objectName: "bookTab_" + index
                 radius: 8
                 height: 34
-                width: Math.min(214, Math.max(146, Math.floor(tabsView.width / Math.max(1, tabsView.count)) - 4))
+                width: Math.min(320, Math.max(146, Math.floor(tabsView.width / Math.max(1, tabsView.count)) - 4))
                 color: chosen ? bar.paper : (inPair || tabMouse.containsMouse ? bar.hoverTone : "transparent")
                 border.width: activeFocus ? 1 : 0
                 border.color: bar.tone

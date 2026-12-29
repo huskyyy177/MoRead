@@ -13,6 +13,7 @@
 
 #include "core/LibraryModel.h"
 #include "core/PageItem.h"
+#include "core/TablePreview.h"
 #include "core/ReaderEngine.h"
 
 using namespace mread;
@@ -109,6 +110,7 @@ protected:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
         QQuickStyle::setStyle(QStringLiteral("Basic"));
         qmlRegisterType<PageItem>("MoRead", 1, 0, "PageItem");
+        qmlRegisterType<TablePreview>("MoRead", 1, 0, "TablePreview");
         library = std::make_unique<LibraryModel>();
         if (withSamples) {
             const auto imported = library->importFolder(QStringLiteral(MOREAD_SOURCE_DIR "/samples"));

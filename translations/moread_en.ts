@@ -12157,5 +12157,549 @@ Starting offset %4 B</translation>
       <source>局部放大</source>
       <translation>Magnify</translation>
     </message>
+    <message>
+      <source>%1 份材料 · %2 条关联</source>
+      <translation>%1 documents · %2 links</translation>
+    </message>
+    <message>
+      <source>→ 可能引用     ┄ 共同参考文献</source>
+      <translation>→ Possible citation     ┄ Shared reference</translation>
+    </message>
+    <message>
+      <source>上次阅读</source>
+      <translation>Last read</translation>
+    </message>
+    <message>
+      <source>书库管理</source>
+      <translation>Library tools</translation>
+    </message>
+    <message>
+      <source>仅保存差异</source>
+      <translation>Differences only</translation>
+    </message>
+    <message>
+      <source>仅列前 2,000 项，统计覆盖全部片段。</source>
+      <translation>Showing the first 2,000 differences. Totals cover all segments.</translation>
+    </message>
+    <message>
+      <source>保存对照位置与统计</source>
+      <translation>Save locations and counts</translation>
+    </message>
+    <message>
+      <source>修改颜色或笔记</source>
+      <translation>Edit color or note</translation>
+    </message>
+    <message>
+      <source>元数据变化</source>
+      <translation>Metadata changes</translation>
+    </message>
+    <message>
+      <source>全部关联</source>
+      <translation>All links</translation>
+    </message>
+    <message>
+      <source>全部差异</source>
+      <translation>All differences</translation>
+    </message>
+    <message>
+      <source>共 %1 项。仅查已保存的识别结果，公式区分大小写。按列统计纯数值，不换算单位或百分比。</source>
+      <translation>%1 items. Searches saved results only. Formulas are case-sensitive. Column statistics use plain numbers without unit or percentage conversion.</translation>
+    </message>
+    <message>
+      <source>关系图</source>
+      <translation>Graph</translation>
+    </message>
+    <message>
+      <source>关键词检索</source>
+      <translation>Keyword search</translation>
+    </message>
+    <message>
+      <source>其他资源</source>
+      <translation>Other resources</translation>
+    </message>
+    <message>
+      <source>切换语言不会修改书籍内容。</source>
+      <translation>Changing the interface language leaves book contents unchanged.</translation>
+    </message>
+    <message>
+      <source>包含本地标注和表单修改，保留原件</source>
+      <translation>Save local annotations and form changes in a copy</translation>
+    </message>
+    <message>
+      <source>十六进制色值</source>
+      <translation>Hex color</translation>
+    </message>
+    <message>
+      <source>单份材料超过 8 万个文本片段，无法逐段对照</source>
+      <translation>A document exceeds the limit of 80,000 text segments</translation>
+    </message>
+    <message>
+      <source>取消固定</source>
+      <translation>Unpin</translation>
+    </message>
+    <message>
+      <source>另存 PDF 副本</source>
+      <translation>Save a PDF copy</translation>
+    </message>
+    <message>
+      <source>只展示部分结果，请缩小搜索范围。</source>
+      <translation>Partial results. Narrow your search.</translation>
+    </message>
+    <message>
+      <source>只比较两份材料的筛选正文</source>
+      <translation>Filtered text from two documents</translation>
+    </message>
+    <message>
+      <source>合并、拆分、重排与导出页面</source>
+      <translation>Merge, split, reorder and export pages</translation>
+    </message>
+    <message>
+      <source>含原件检查报告</source>
+      <translation>Include original inspection</translation>
+    </message>
+    <message>
+      <source>固定对照</source>
+      <translation>Pin for comparison</translation>
+    </message>
+    <message>
+      <source>图像资源</source>
+      <translation>Image resources</translation>
+    </message>
+    <message>
+      <source>墨阅 MoRead Lite · 本地电子书阅读器</source>
+      <translation>MoRead Lite · Local eBook reader</translation>
+    </message>
+    <message>
+      <source>定位原文</source>
+      <translation>Go to source</translation>
+    </message>
+    <message>
+      <source>对象槽位</source>
+      <translation>Object slots</translation>
+    </message>
+    <message>
+      <source>导入与备份</source>
+      <translation>Import &amp; backup</translation>
+    </message>
+    <message>
+      <source>导出位置与统计</source>
+      <translation>Export locations and counts</translation>
+    </message>
+    <message>
+      <source>导出报告</source>
+      <translation>Export report</translation>
+    </message>
+    <message>
+      <source>属性、隐藏内容、版本比较与本地研读</source>
+      <translation>Properties, hidden content, versions and research</translation>
+    </message>
+    <message>
+      <source>工具</source>
+      <translation>Tools</translation>
+    </message>
+    <message>
+      <source>已提示 %1 项风险，请核对依据</source>
+      <translation>Review the evidence for %1 flagged items</translation>
+    </message>
+    <message>
+      <source>已隔离，可到「指令与隐私」查看</source>
+      <translation>Isolated. See Instructions &amp; privacy</translation>
+    </message>
+    <message>
+      <source>应用设置</source>
+      <translation>Settings</translation>
+    </message>
+    <message>
+      <source>应用设置 · 侧栏与缓存</source>
+      <translation>Settings · Side panels and cache</translation>
+    </message>
+    <message>
+      <source>应用颜色</source>
+      <translation>Apply color</translation>
+    </message>
+    <message>
+      <source>当前范围未见差异</source>
+      <translation>No differences in this view</translation>
+    </message>
+    <message>
+      <source>批注、表单、图层、页面对象与签名</source>
+      <translation>Annotations, forms, layers, objects and signatures</translation>
+    </message>
+    <message>
+      <source>指令与隐私</source>
+      <translation>Instructions &amp; privacy</translation>
+    </message>
+    <message>
+      <source>按关键词相关度排序，点击位置可核对出处。</source>
+      <translation>Ranked by keyword relevance. Click a location to check its source.</translation>
+    </message>
+    <message>
+      <source>按原文顺序配对，差异需人工核对。点击页码或节号查看原文。导出时省略正文和文件名。</source>
+      <translation>Segments are paired in reading order. Click a location to check the source. Exports omit text and file names.</translation>
+    </message>
+    <message>
+      <source>搜索与研读</source>
+      <translation>Find &amp; review</translation>
+    </message>
+    <message>
+      <source>搜索单元格或 LaTeX</source>
+      <translation>Search cells or LaTeX</translation>
+    </message>
+    <message>
+      <source>搜索工具或快捷键</source>
+      <translation>Search tools or shortcuts</translation>
+    </message>
+    <message>
+      <source>文本行    +%1   −%2   修改 %3</source>
+      <translation>Lines    +%1   −%2   Edited %3</translation>
+    </message>
+    <message>
+      <source>文本阅读与键盘选字</source>
+      <translation>Text view and keyboard selection</translation>
+    </message>
+    <message>
+      <source>文档处理</source>
+      <translation>Document tools</translation>
+    </message>
+    <message>
+      <source>文献关系图</source>
+      <translation>Reference graph</translation>
+    </message>
+    <message>
+      <source>文献关联 · %1</source>
+      <translation>Reference links · %1</translation>
+    </message>
+    <message>
+      <source>新书上架</source>
+      <translation>Recently added</translation>
+    </message>
+    <message>
+      <source>无法读取书库中的表格和公式</source>
+      <translation>Could not read tables and formulas from the library</translation>
+    </message>
+    <message>
+      <source>显示</source>
+      <translation>View</translation>
+    </message>
+    <message>
+      <source>显示与设置</source>
+      <translation>View &amp; settings</translation>
+    </message>
+    <message>
+      <source>最近使用</source>
+      <translation>Recent</translation>
+    </message>
+    <message>
+      <source>朗读选区</source>
+      <translation>Read selection aloud</translation>
+    </message>
+    <message>
+      <source>未找到完全相同的片段。</source>
+      <translation>No identical segments found.</translation>
+    </message>
+    <message>
+      <source>本页文字有过校正，提取结果需单独核对。</source>
+      <translation>The page text was corrected. Check the extraction separately.</translation>
+    </message>
+    <message>
+      <source>标注未保存，请检查选区或书库。</source>
+      <translation>Could not save the annotation. Check the selection and library.</translation>
+    </message>
+    <message>
+      <source>标注颜色</source>
+      <translation>Annotation color</translation>
+    </message>
+    <message>
+      <source>检索书库中已提取的表格与 LaTeX</source>
+      <translation>Find tables and LaTeX extracted from your library</translation>
+    </message>
+    <message>
+      <source>正在对齐文本片段…</source>
+      <translation>Aligning text segments…</translation>
+    </message>
+    <message>
+      <source>正文对照</source>
+      <translation>Compare text</translation>
+    </message>
+    <message>
+      <source>比较</source>
+      <translation>Compare</translation>
+    </message>
+    <message>
+      <source>比较文字、画面、批注、表单、页面资源、属性与签名字段。两份 PDF 须未加密且允许复制，每份最多 1,000 页、512 MiB。</source>
+      <translation>Compare text, appearance, annotations, forms, page resources, properties and signature fields. Each PDF must allow copying, be unencrypted and contain at most 1,000 pages and 512 MiB.</translation>
+    </message>
+    <message>
+      <source>没有匹配的工具</source>
+      <translation>No matching tools</translation>
+    </message>
+    <message>
+      <source>没有匹配的提取结果。可在文字识别设置里启用版面分析和结构提取，再识别所需页面。</source>
+      <translation>No matching results. Enable layout analysis and structure extraction in OCR settings, then recognize the pages you need.</translation>
+    </message>
+    <message>
+      <source>点节点筛选关联，再点一次显示全部。连线依据 DOI 匹配推断，请核对两处原文。</source>
+      <translation>Select a node to filter, then select it again to show all links. Check both sources for each inferred DOI match.</translation>
+    </message>
+    <message>
+      <source>画面</source>
+      <translation>Appearance</translation>
+    </message>
+    <message>
+      <source>画面按长边 1,200 像素比较。资源按页面字典描述对照，签名字段变化不代表验证结果。报告省略正文和图像。</source>
+      <translation>Compared at 1,200 px on the long edge. Resources use page dictionary descriptors. Signature field changes do not verify signatures. Reports omit text and images.</translation>
+    </message>
+    <message>
+      <source>相同</source>
+      <translation>Same</translation>
+    </message>
+    <message>
+      <source>离线词典</source>
+      <translation>Offline dictionary</translation>
+    </message>
+    <message>
+      <source>离线词典未收录这段文字，请尝试选取单个词语。</source>
+      <translation>No dictionary match. Try selecting one word.</translation>
+    </message>
+    <message>
+      <source>第 %1 列 · %2 个数值 · 均值 %3 · 范围 %4 至 %5</source>
+      <translation>Column %1 · %2 values · Mean %3 · Range %4 to %5</translation>
+    </message>
+    <message>
+      <source>签名字段或覆盖范围有变化</source>
+      <translation>Signature fields or byte ranges changed</translation>
+    </message>
+    <message>
+      <source>管理</source>
+      <translation>Manage</translation>
+    </message>
+    <message>
+      <source>结果已失效，请重新搜索。</source>
+      <translation>These results have expired. Search again.</translation>
+    </message>
+    <message>
+      <source>缩略图</source>
+      <translation>Thumbnails</translation>
+    </message>
+    <message>
+      <source>联合范围适用于检索、词语与文献。朗读使用当前文档。</source>
+      <translation>Combined search covers terms and references. Read aloud uses the current document.</translation>
+    </message>
+    <message>
+      <source>自定义颜色</source>
+      <translation>Custom color</translation>
+    </message>
+    <message>
+      <source>色相</source>
+      <translation>Hue</translation>
+    </message>
+    <message>
+      <source>表单</source>
+      <translation>Forms</translation>
+    </message>
+    <message>
+      <source>表格与公式</source>
+      <translation>Tables &amp; formulas</translation>
+    </message>
+    <message>
+      <source>设置与语言</source>
+      <translation>Settings &amp; language</translation>
+    </message>
+    <message>
+      <source>识别本页、整本或导出文字层</source>
+      <translation>Recognize one page, the whole book or export a text layer</translation>
+    </message>
+    <message>
+      <source>请输入原文中的关键词</source>
+      <translation>Enter keywords from the text</translation>
+    </message>
+    <message>
+      <source>输入词语后按回车，查询本机词典。</source>
+      <translation>Enter a word and press Return to search the offline dictionary.</translation>
+    </message>
+    <message>
+      <source>边注栏：查词、打字与手绘</source>
+      <translation>Side panel for dictionary, notes and sketching</translation>
+    </message>
+    <message>
+      <source>选择不同的材料后点「比较」</source>
+      <translation>Choose two different documents and click Compare</translation>
+    </message>
+    <message>
+      <source>选择标注颜色</source>
+      <translation>Choose annotation color</translation>
+    </message>
+    <message>
+      <source>部分页面结构未能读取</source>
+      <translation>Some page structures could not be read</translation>
+    </message>
+    <message>
+      <source>长段落按顺序近似配对。</source>
+      <translation>Long passages are matched approximately in reading order.</translation>
+    </message>
+    <message>
+      <source>阅读辅助</source>
+      <translation>Reading aids</translation>
+    </message>
+    <message>
+      <source>页面导航</source>
+      <translation>Navigation</translation>
+    </message>
+    <message>
+      <source>饱和度和亮度</source>
+      <translation>Saturation and brightness</translation>
+    </message>
+    <message>
+      <source>（近似）</source>
+      <translation>(approx.)</translation>
+    </message>
+    <message>
+      <source>%1 个共同词语</source>
+      <translation>%1 shared terms</translation>
+    </message>
+    <message>
+      <source>%1 份材料 · %2 段</source>
+      <translation>%1 documents · %2 passages</translation>
+    </message>
+    <message>
+      <source>Word 表格</source>
+      <translation>Word tables</translation>
+    </message>
+    <message>
+      <source>两段 LaTeX 写法不同，数学含义需人工核对。</source>
+      <translation>The LaTeX differs. Check the mathematical meaning manually.</translation>
+    </message>
+    <message>
+      <source>仅摘出部分带单位的数值。请按来源核对时间、单位和测量条件。</source>
+      <translation>Only some measurements are shown. Check the time, units and conditions in each source.</translation>
+    </message>
+    <message>
+      <source>从高频词中筛出多份材料都有的词。点击位置查看各自首次出现的片段。</source>
+      <translation>Frequent terms shared by several documents. Click a location to read the first matching passage in that document.</translation>
+    </message>
+    <message>
+      <source>公式搜索区分大小写。</source>
+      <translation>Formula searches are case-sensitive.</translation>
+    </message>
+    <message>
+      <source>共 %1 项。按列统计纯数值，不换算单位或百分比。</source>
+      <translation>Results found: %1. Column statistics use numbers without units or percentages.</translation>
+    </message>
+    <message>
+      <source>共同词语</source>
+      <translation>Shared terms</translation>
+    </message>
+    <message>
+      <source>勾选 2 到 4 段可并排对照，也可用所选片段进行本机问答。</source>
+      <translation>Select 2–4 passages to compare them side by side or use them for local Q&amp;A.</translation>
+    </message>
+    <message>
+      <source>勾选 2 到 4 段可并排核对出处和数值。</source>
+      <translation>Select 2–4 passages to check sources and measurements side by side.</translation>
+    </message>
+    <message>
+      <source>原文</source>
+      <translation>Original</translation>
+    </message>
+    <message>
+      <source>在「书库管理 → 导入与备份」备份或恢复书库。引用的外部原件需单独保管。</source>
+      <translation>Back up or restore your library in Manage Library → Import &amp; Backup. Keep separate copies of linked files.</translation>
+    </message>
+    <message>
+      <source>引用关系</source>
+      <translation>Citations</translation>
+    </message>
+    <message>
+      <source>当前材料没有共同的高频词语</source>
+      <translation>No frequent terms are shared by these documents</translation>
+    </message>
+    <message>
+      <source>忽略空白后，两段 LaTeX 相同。</source>
+      <translation>The LaTeX matches when whitespace is ignored.</translation>
+    </message>
+    <message>
+      <source>按行列位置对照，有 %1 个单元格的文字不同。空白与缺失视为相同，插入行列会影响结果。</source>
+      <translation>%1 cells differ by row and column. Blank and missing cells are equivalent. Inserted rows or columns can shift the comparison.</translation>
+    </message>
+    <message>
+      <source>搜索单元格</source>
+      <translation>Search cells</translation>
+    </message>
+    <message>
+      <source>未找到匹配的表格。请导入含普通表格的 DOCX。</source>
+      <translation>No matching tables. Import a DOCX with a standard table.</translation>
+    </message>
+    <message>
+      <source>未找到匹配项。可导入带表格的 DOCX，或为扫描页启用版面分析和结构提取后重新识别。</source>
+      <translation>No matches. Import a DOCX with tables, or enable layout analysis and structure extraction and run OCR again.</translation>
+    </message>
+    <message>
+      <source>未能完成本地研读，请检查输入范围</source>
+      <translation>Could not complete local research. Check the selected range.</translation>
+    </message>
+    <message>
+      <source>检索 DOCX 单元格，按列统计并对照</source>
+      <translation>Search DOCX cells, compare tables and view column statistics</translation>
+    </message>
+    <message>
+      <source>证据对照</source>
+      <translation>Compare evidence</translation>
+    </message>
+    <message>
+      <source>连线越粗，含该词的片段越多</source>
+      <translation>Thicker lines indicate more passages containing the term</translation>
+    </message>
+    <message>
+      <source>重置界面、PDF 署名与缓存偏好。保留阅读记录、每本书的排版和自定义快捷键。</source>
+      <translation>Reset the interface, PDF author and cache settings. Keep reading history, book layouts and custom shortcuts.</translation>
+    </message>
+    <message>
+      <source>请先选中文字或框选区域</source>
+      <translation>Select text or an area first</translation>
+    </message>
+    <message>
+      <source>%1 段检索文字</source>
+      <translation>%1 search text runs</translation>
+    </message>
+    <message>
+      <source>吻合 %1 · 近似 %2 · 未印证 %3</source>
+      <translation>Exact %1 · Approximate %2 · Unconfirmed %3</translation>
+    </message>
+    <message>
+      <source>扫描图的检索文字</source>
+      <translation>Search text for a scanned image</translation>
+    </message>
+    <message>
+      <source>扫描检索层</source>
+      <translation>Scan text layer</translation>
+    </message>
+    <message>
+      <source>扫描检索层 · %1 段</source>
+      <translation>Scan text layer · %1 runs</translation>
+    </message>
+    <message>
+      <source>按页列出扫描检索层。选择一页可查看首段，逐段查看请用「对象与图层」。</source>
+      <translation>Select a page to see the first search text run. Open Objects &amp; layers to inspect individual runs.</translation>
+    </message>
+    <message>
+      <source>文字与遮挡</source>
+      <translation>Text &amp; covers</translation>
+    </message>
+    <message>
+      <source>文字近似，需核对</source>
+      <translation>Approximate match, review needed</translation>
+    </message>
+    <message>
+      <source>画面未能印证</source>
+      <translation>Unconfirmed by the page image</translation>
+    </message>
+    <message>
+      <source>页面上的字来自扫描图。另存的文字层用于搜索和选字，内容可能有识别误差。</source>
+      <translation>The scan shows the printed words. A separate layer supports search and selection and may contain recognition errors.</translation>
+    </message>
+    <message>
+      <source>默认筛选已排除 %1 段文字，含未核对的检索层。指令和敏感信息请人工核对。</source>
+      <translation>The default filter excludes %1 runs, including unverified search text. Review possible instructions and sensitive data manually.</translation>
+    </message>
   </context>
 </TS>

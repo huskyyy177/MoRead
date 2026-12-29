@@ -355,19 +355,32 @@ QVariantMap ResearchIndex::overview(const std::stop_token &stop) const
                                 {u"page"_s,p.page},{u"index"_s,p.index},{u"id"_s,i}});
     }
     QMap<QPair<int,int>,int> joint;
-    QMap<int,QSet<int>> documents;
-    for (const auto &p:passages) {
+    // Preserve a source position per document for each term, without
+    // duplicating any passage text in the index overview or its JSON export.
+    struct Occurrence { int position=-1,count=0; };
+    QMap<int,QMap<int,Occurrence>> documents;
+    for (int position=0;position<passages.size();++position) {
+        const auto &p=passages.at(position);
         interrupted(stop);
         const auto tokens=terms(p.text);
         QSet<QString> unique(tokens.cbegin(),tokens.cend());
         for (int i=0;i<names.size();++i) if (unique.contains(names.at(i))) {
-            documents[i].insert(p.document);
+            auto &hit=documents[i][p.document];
+            if (++hit.count==1) hit.position=position;
             for (int j=i+1;j<names.size();++j) if (unique.contains(names.at(j))) ++joint[{i,j}];
         }
     }
     for (int i=0;i<nodes.size();++i) {
         auto node=nodes.at(i).toMap();
-        node.insert(u"documents"_s,documents.value(i).size());
+        QVariantList sources;
+        const auto entries=documents.value(i);
+        for (auto it=entries.cbegin();it!=entries.cend();++it) {
+            const auto &p=passages.at(it->position);
+            sources.append(QVariantMap{{u"document"_s,p.document},{u"count"_s,it->count},{u"id"_s,it->position},
+                                        {u"page"_s,p.page},{u"index"_s,p.index}});
+        }
+        node.insert(u"documents"_s,sources.size());
+        node.insert(u"sources"_s,sources);
         nodes[i]=node;
     }
     for (auto it=joint.cbegin();it!=joint.cend();++it)

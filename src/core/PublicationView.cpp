@@ -1,4 +1,5 @@
 #include "PublicationView.h"
+#include "AnnotationColors.h"
 #include "PublicationTextMap.h"
 #include "ReaderEngine.h"
 #include "ReaderDocument_p.h"
@@ -203,10 +204,10 @@ struct PublicationView::Session : std::enable_shared_from_this<Session> {
         QJsonArray list;
         if (!owner || !mapping.available()) return list;
         const auto *reader=owner->m_reader;
-        auto append=[&](int first, int last, int style) {
+        auto append=[&](int first, int last, int style, const QString &rgb = {}) {
             if (list.size()>=800 || first<0 || last<=first || last>projection.text().size()) return;
             const auto span=mapping.toDom(first,last);
-            if (span.valid()) list.append(QJsonArray{span.first,span.last,style});
+            if (span.valid()) list.append(QJsonArray{span.first,span.last,style,rgb});
         };
         auto searchHit=[&](int i, int style) {
             if (i<0 || i>=reader->m_hits.size()) return;
@@ -219,14 +220,16 @@ struct PublicationView::Session : std::enable_shared_from_this<Session> {
             if (mark.chapter!=chapter || mark.isInk() || mark.page>=0) continue;
             const int style=mark.type==u"note"?5:mark.type==u"underline"?4:
                 mark.color==u"pink"?3:mark.color==u"blue"?2:mark.color==u"green"?1:0;
+            const auto rgb = style >= 4 || AnnotationColors::isRgb(mark.color)
+                ? reader->annotationColor(mark.color).name() : QString();
             if (!mark.sourceRanges.isEmpty()) {
-                for (const auto &[a,b]:mark.sourceRanges) append(a,b,style);
+                for (const auto &[a,b]:mark.sourceRanges) append(a,b,style,rgb);
             } else if (mark.locator.textOffset>=0 && mark.locator.textOffset<=projection.text().size() &&
                        mark.locator.sourceLength>0 && mark.locator.sourceLength<=projection.text().size()-mark.locator.textOffset) {
                 const int start=int(mark.locator.textOffset);
-                append(start,start+mark.locator.sourceLength,style);
+                append(start,start+mark.locator.sourceLength,style,rgb);
             } else if (mark.pos>=0 && mark.length>0 && mark.length<=INT_MAX-mark.pos) {
-                append(projection.toSource(mark.pos),projection.toSource(mark.pos+mark.length),style);
+                append(projection.toSource(mark.pos),projection.toSource(mark.pos+mark.length),style,rgb);
             }
         }
         for (int i=0;i<reader->m_hits.size() && list.size()<800;++i)

@@ -43,7 +43,7 @@ Item {
         delay.stop()
         dictionaryReader.closeLookup()
         definition = search.text.trim().length ? library.localDefinition(search.text) ||
-                     (library.lexiconInfo().heads ? qsTranslate("MoRead", "未命中，可尝试选取单个词语或使用联网翻译。") : qsTranslate("MoRead", "缺少 English.lex，请恢复安装包内的词库。")) : ""
+                     (library.lexiconInfo().heads ? (library.lite ? qsTranslate("MoRead", "离线词典未收录这段文字，请尝试选取单个词语。") : qsTranslate("MoRead", "未命中，可尝试选取单个词语或使用联网翻译。")) : qsTranslate("MoRead", "缺少 English.lex，请恢复安装包内的词库。")) : ""
     }
     function switchSection(n) {
         dictionaryReader.closeLookup()
@@ -145,7 +145,7 @@ Item {
                 Icon { name: "book_marked"; size: 22; color: Theme.accent }
                 LabelText { text: qsTranslate("MoRead", "笔记与文献"); font.pixelSize: 19; font.weight: Font.DemiBold }
                 Repeater {
-                    model: [qsTranslate("MoRead", "全库笔记"), qsTranslate("MoRead", "参考文献"), qsTranslate("MoRead", "词典与翻译")]
+                    model: [qsTranslate("MoRead", "全库笔记"), qsTranslate("MoRead", "参考文献"), (library.lite ? qsTranslate("MoRead", "离线词典") : qsTranslate("MoRead", "词典与翻译"))]
                     delegate: PillButton {
                         required property int index
                         required property string modelData
@@ -189,7 +189,7 @@ Item {
                     onClicked: { delay.stop(); root.dictionaryReader.translateLocal(search.text) }
                 }
                 PillButton {
-                    visible: root.section === 2
+                    visible: !library.lite && root.section === 2
                     objectName: "shelfTranslate"
                     compact: true
                     enabled: !!search.text.trim()
@@ -309,7 +309,7 @@ Item {
                 }
                 ColumnLayout {
                     spacing: 10
-                    Caption { text: qsTranslate("MoRead", "输入时仅查本地。点击单次翻译会将输入内容发送至 ") + root.provider + "。" }
+                    Caption { visible: !library.lite; text: qsTranslate("MoRead", "输入时仅查本地。点击单次翻译会将输入内容发送至 ") + root.provider + "。" }
                     ScrollView {
                         visible: root.definition.length > 0
                         Layout.fillWidth: true

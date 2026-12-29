@@ -28,7 +28,7 @@ Window {
     readonly property bool picked: layoutEngine.selectionText.length > 0
     property string draftId: ""
     property string draftQuote: ""
-    property string ink: "yellow"
+    readonly property string ink: library.preferences.annotationColor || "yellow"
     readonly property var marks: engine.annotations || []
     function openFind() {
         mode = "search"
@@ -285,24 +285,12 @@ Window {
                 visible: window.mode === "select"
                 Layout.fillWidth: true
                 spacing: 5
-                Repeater {
-                    model: ["yellow","green","blue","pink"]
-                    RoundButton {
-                        id: dot
-                        required property string modelData
-                        required property int index
-                        Layout.preferredHeight: 24
-                        Layout.preferredWidth: 24
-                        Accessible.name: [qsTranslate("MoRead","黄色"),qsTranslate("MoRead","绿色"),
-                                          qsTranslate("MoRead","蓝色"),qsTranslate("MoRead","粉色")][index]
-                        background: Rectangle {
-                            color: ["#fce38b","#a7e7be","#abdcff","#ffbdd0"][dot.index]
-                            border.width: window.ink === dot.modelData ? 2 : 0
-                            border.color: Theme.accent
-                            radius: 12
-                        }
-                        onClicked: window.ink = modelData
-                    }
+                MarkColorButton {
+                    objectName: "publicationColor"
+                    engine: window.engine
+                    colorKey: window.ink
+                    withLabel: !window.narrow
+                    onChosen: key => library.setPreference("annotationColor", key)
                 }
                 Small {
                     objectName: "cssHighlight"

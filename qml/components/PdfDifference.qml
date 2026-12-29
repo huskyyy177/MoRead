@@ -19,7 +19,16 @@ Popup {
     property bool changesOnly: true
     property real zoom: 1
     property int view: 0
-    readonly property var listing: changesOnly && counts.same < rows.length ? rows.filter(r => r.kind !== "same") : rows
+    readonly property var labels: ({
+        text: qsTranslate("MoRead", "文字层"), visual: qsTranslate("MoRead", "画面"),
+        size: qsTranslate("MoRead", "页面尺寸"), annotations: qsTranslate("MoRead", "批注"),
+        fields: qsTranslate("MoRead", "表单"), images: qsTranslate("MoRead", "图像资源"),
+        resources: qsTranslate("MoRead", "其他资源")
+    })
+    readonly property var kinds: Object.keys(labels).filter(k => (report.categoryCounts || {})[k] > 0)
+    property string filter: ""
+    readonly property var listing: filter ? rows.filter(r => (r.categories || []).includes(filter)) :
+        changesOnly && counts.same < rows.length ? rows.filter(r => r.kind !== "same") : rows
     readonly property int position: listing.findIndex(r => r.index === selected)
     width: parent ? Math.min(1460, parent.width - 20) : 0
     height: parent ? Math.min(946, parent.height - 20) : 0
@@ -45,22 +54,38 @@ Popup {
         return code === "changed" ? "#984F10" : code === "removed" ? Theme.danger : code === "added" ? Theme.accent : Theme.inkSoft
     }
     function detail(r) {
-        if (r.kind !== "changed") return caption(r.kind)
         let parts = []
-        if (r.text) parts.push(qsTranslate("MoRead", "文字层"))
+        if (r.kind !== "changed") parts.push(caption(r.kind))
+        for (let k of ["annotations","fields","images","resources"]) {
+            if (!r[k]) continue
+            parts.push(labels[k] + (r[k].left !== r[k].right ? " " + r[k].left + " → " + r[k].right : ""))
+        }
+        if (r.text) parts.push(labels.text)
         if (r.pixels) parts.push(qsTranslate("MoRead", "画面 %1%").arg(r.percent < 0.01 ? "<0.01" : r.percent.toFixed(2)))
         if (r.size) parts.push(qsTranslate("MoRead", "页面尺寸"))
         return parts.join(" · ")
+    }
+    function summary() {
+        if (!ready) return ""
+        let parts = []
+        const fields = report.metadataFields || []
+        if (fields.length) parts.push(qsTranslate("MoRead", "元数据变化") + "  " + fields.join(", "))
+        if (report.signatureStructureChanged) parts.push(qsTranslate("MoRead", "签名字段或覆盖范围有变化"))
+        if (report.original.objectSlots !== report.revision.objectSlots)
+            parts.push(qsTranslate("MoRead", "对象槽位") + "  " + report.original.objectSlots + " → " + report.revision.objectSlots)
+        if (!report.inventoryComplete) parts.push(qsTranslate("MoRead", "部分页面结构未能读取"))
+        return parts.join("    ·    ")
     }
     function move(delta) {
         const i = position + delta
         if (!service.busy && i >= 0 && i < listing.length) service.showDifference(listing[i].index)
     }
     function page(n) { return n >= 0 ? qsTranslate("MoRead", "第 %1 页").arg(n+1) : "—" }
-    onOpened: { zoom = 1; mark = true; changesOnly = true; view = 0 }
+    onOpened: { zoom = 1; mark = true; changesOnly = true; view = 0; filter = "" }
     onClosed: service.closeDifferences()
     Connections {
         target: root.service
+        function onDifferencesChanged() { root.filter = ""; root.changesOnly = true }
         function onPairChanged() {
             left.reset()
             right.reset()
@@ -79,7 +104,9 @@ Popup {
         nameFilters: ["JSON (*.json)"]
         defaultSuffix: "json"
         title: qsTranslate("MoRead", "保存差异报告")
-        onAccepted: root.service.saveDifferences(String(selectedFile))
+        property bool combined: false
+        onAccepted: if (combined) root.service.saveReport(String(selectedFile),false)
+                    else root.service.saveDifferences(String(selectedFile))
     }
     component Line: Text {
         font.family: Theme.uiFont; font.pixelSize: 13
@@ -169,8 +196,14 @@ Popup {
             }
             PillButton {
                 compact: true; visible: root.ready; enabled: !root.service.busy
-                text: qsTranslate("MoRead", "保存差异报告")
-                onClicked: save.open()
+                text: qsTranslate("MoRead", "导出报告")
+                onClicked: reportMenu.popup()
+                Menu {
+                    id: reportMenu
+                    width: Theme.english ? 277 : 212
+                    MenuItem { text: qsTranslate("MoRead", "仅保存差异"); onTriggered: { save.combined = false; save.open() } }
+                    MenuItem { text: qsTranslate("MoRead", "含原件检查报告"); onTriggered: { save.combined = true; save.open() } }
+                }
             }
             IconButton {
                 objectName: "differenceClose"
@@ -198,7 +231,7 @@ Popup {
                 Line {
                     Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap; color: Theme.inkSoft; lineHeight: 1.35
-                    text: qsTranslate("MoRead", "先匹配页面，再比较文字层、画面和尺寸。两份 PDF 均须未加密且允许复制，每份最多 1,000 页、512 MiB。")
+                    text: qsTranslate("MoRead", "比较文字、画面、批注、表单、页面资源、属性与签名字段。两份 PDF 须未加密且允许复制，每份最多 1,000 页、512 MiB。")
                 }
                 Line {
                     Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter
@@ -210,6 +243,18 @@ Popup {
                     text: root.service.busy ? qsTranslate("MoRead", "取消比较") : qsTranslate("MoRead", "选择另一份 PDF")
                     onClicked: root.service.busy ? root.service.cancel() : choose.open()
                 }
+            }
+        }
+        Rectangle {
+            visible: !!summaryLabel.text
+            Layout.fillWidth: true; implicitHeight: summaryLabel.implicitHeight + 15
+            color: Theme.accentSoft
+            Line {
+                id: summaryLabel
+                anchors.centerIn: parent; width: parent.width-36
+                color: Theme.accent
+                text: root.summary()
+                wrapMode: Text.Wrap; maximumLineCount: 2
             }
         }
         RowLayout {
@@ -235,10 +280,23 @@ Popup {
                         }
                     }
                 }
+                ComboBox {
+                    objectName: "differenceCategory"
+                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                    visible: root.kinds.length > 0
+                    enabled: !root.service.busy
+                    font { family: Theme.uiFont; pixelSize: 13 }
+                    model: [qsTranslate("MoRead", "全部类别")].concat(root.kinds.map(k => root.labels[k]+"  "+root.report.categoryCounts[k]))
+                    currentIndex: root.kinds.indexOf(root.filter)+1
+                    onActivated: i => {
+                        root.filter = root.kinds[i-1] || ""
+                        if (root.position === -1 && root.listing.length) root.service.showDifference(root.listing[0].index)
+                    }
+                }
                 CheckBox {
                     text: qsTranslate("MoRead", "仅看差异")
-                    checked: root.changesOnly && root.counts.same < root.rows.length
-                    enabled: !root.service.busy && root.counts.same < root.rows.length
+                    checked: !!root.filter || (root.changesOnly && root.counts.same < root.rows.length)
+                    enabled: !root.filter && !root.service.busy && root.counts.same < root.rows.length
                     onClicked: {
                         root.changesOnly = checked
                         if (checked && root.row.kind === "same" && root.listing.length)
@@ -294,10 +352,18 @@ Popup {
                     PageView { id: right; original: false; peer: left; visible: root.view !== 1 }
                 }
                 Line {
-                    Layout.fillWidth: true; Layout.margins: 12
+                    Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12; Layout.topMargin: 8
+                    text: root.detail(root.row) + (root.row.lines ? "    ·    " +
+                        qsTranslate("MoRead", "文本行    +%1   −%2   修改 %3").arg(root.row.lines.added).arg(root.row.lines.removed).arg(root.row.lines.changed)
+                        + (root.row.lines.approximate ? qsTranslate("MoRead", "（近似）") : "") : "")
+                    font.weight: Font.DemiBold; color: Theme.accent
+                    wrapMode: Text.Wrap; maximumLineCount: 2
+                }
+                Line {
+                    Layout.fillWidth: true; Layout.margins: 10
                     text: root.service.message || (root.row.text && !root.row.pixels
                         ? qsTranslate("MoRead", "文字层有变化，预览画面未见变化。请回到文档检查核对不可见文字。")
-                        : qsTranslate("MoRead", "页码自动匹配，画面按长边 1,200 像素比较。报告省略正文与图像，细微差异和页序需人工复核。"))
+                        : qsTranslate("MoRead", "画面按长边 1,200 像素比较。资源按页面字典描述对照，签名字段变化不代表验证结果。报告省略正文和图像。"))
                     color: Theme.inkSoft; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: 12
                 }
             }

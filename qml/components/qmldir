@@ -9,6 +9,11 @@ BookCard 1.0 BookCard.qml
 Sidebar 1.0 Sidebar.qml
 Toast 1.0 Toast.qml
 ReaderDrawer 1.0 ReaderDrawer.qml
+ReaderToolbar 1.0 ReaderToolbar.qml
+ReaderAction 1.0 ReaderAction.qml
+ToolPalette 1.0 ToolPalette.qml
+MarkColorButton 1.0 MarkColorButton.qml
+MarkColorPicker 1.0 MarkColorPicker.qml
 WorkspaceBar 1.0 WorkspaceBar.qml
 ParallelReading 1.0 ParallelReading.qml
 PdfOrganizer 1.0 PdfOrganizer.qml
@@ -18,11 +23,13 @@ DocumentInspection 1.0 DocumentInspection.qml
 ReadingCopyEditor 1.0 ReadingCopyEditor.qml
 PdfDifference 1.0 PdfDifference.qml
 ResearchDesk 1.0 ResearchDesk.qml
+ResearchReview 1.0 ResearchReview.qml
 InspectionLabels 1.0 InspectionLabels.qml
 PdfStudio 1.0 PdfStudio.qml
 OcrPanel 1.0 OcrPanel.qml
 PublicationWindow 1.0 PublicationWindow.qml
 StudyCenter 1.0 StudyCenter.qml
+StructureBrowser 1.0 StructureBrowser.qml
 CatalogCenter 1.0 CatalogCenter.qml
 AccessibleReader 1.0 AccessibleReader.qml
 ExtensionCenter 1.0 ExtensionCenter.qml

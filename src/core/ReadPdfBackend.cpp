@@ -1,5 +1,6 @@
 #include "ReadPdfBackend.h"
 #include "ReadChannel.h"
+#include "WordLayerWire.h"
 #include <QPdfBookmarkModel>
 #include <QPdfLink>
 #include <QPdfSelection>
@@ -132,6 +133,7 @@ QVariantMap ReadPdfBackend::run(const QVariantMap &q,QImage *image)
         return {{u"w"_s,size.width()},{u"h"_s,size.height()}};
     }
     if (command==u"text") return selection(pdf.getAllText(page));
+    if (command==u"glyphs") return wire::wordLayer(workspace.selectionLayer(page));
     if (command==u"body") {
         const auto text=pdf.getAllText(page).text();
         if (text.size()>2000000) return {};

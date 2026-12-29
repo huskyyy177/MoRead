@@ -95,7 +95,7 @@ ColumnLayout {
                 Keys.onReturnPressed: event => {
                     if (inputMethodComposing) { event.accepted = false; return }
                     if (event.modifiers & Qt.ShiftModifier) { event.accepted = false; return }
-                    if (event.modifiers & Qt.ControlModifier) panel.translate()
+                    if (!library.lite && (event.modifiers & Qt.ControlModifier)) panel.translate()
                     else panel.search()
                 }
                 Keys.onEscapePressed: panel.forceActiveFocus()
@@ -124,6 +124,7 @@ ColumnLayout {
         ActionButton {
             Layout.fillWidth: true
             objectName: "translateNow"
+            visible: !library.lite
             enabled: panel.hasInput
             primary: true
             text: panel.engine.lookupLoading ? qsTranslate("MoRead", "取消翻译") : panel.engine.allowNetwork ? qsTranslate("MoRead", "联网翻译") : qsTranslate("MoRead", "单次翻译")
@@ -132,6 +133,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth: true
+        visible: !library.lite
         spacing: 6
         Icon { size: 14; name: "languages"; color: panel.soft }
         Caption { text: qsTranslate("MoRead", "联网服务  ·  ") + panel.service }
@@ -174,7 +176,7 @@ ColumnLayout {
             selectByMouse: true
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap
-            text: panel.matched ? panel.engine.lookupResult : qsTranslate("MoRead", "回车查本地词典，Ctrl+回车翻译。\n\n仅联网翻译会发送输入内容。本机翻译支持中文和英语。")
+            text: panel.matched ? panel.engine.lookupResult : library.lite ? qsTranslate("MoRead", "输入词语后按回车，查询本机词典。") : qsTranslate("MoRead", "回车查本地词典，Ctrl+回车翻译。\n\n仅联网翻译会发送输入内容。本机翻译支持中文和英语。")
             color: panel.matched ? panel.ink : panel.soft
             font { family: Theme.uiFont; pixelSize: panel.matched ? library.preferences.marginFont : 13 }
             background: null

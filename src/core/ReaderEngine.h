@@ -346,7 +346,8 @@ public:
     Q_INVOKABLE void goForward();
     Q_INVOKABLE QString addAnnotationFromSelection(const QString &type, const QString &color, const QString &note);
     Q_INVOKABLE void removeAnnotation(const QString &annotationId);
-    Q_INVOKABLE bool updateAnnotationNote(const QString &annotationId, const QString &note);
+    Q_INVOKABLE bool updateAnnotationNote(const QString &annotationId, const QString &note, const QString &color = {});
+    Q_INVOKABLE QColor swatchColor(const QString &key, bool dark = false) const;
     Q_INVOKABLE bool saveNoteCopy(const QVariantMap &original, const QString &note);
     Q_INVOKABLE void goToAnnotation(const QString &annotationId);
     Q_INVOKABLE void setViewSize(qreal width, qreal height, qreal dpr = 1.0);
@@ -605,8 +606,6 @@ private:
     void updateSelectedTextForRange(int endPage = -1);
     void setFixedZoom(qreal zoom);
     void centerOnNormalized(int page, const QPointF &norm);
-    bool pdfTextSelectionAt(int page, const QPointF &pagePt, ReadSelection *sel, QPointF *anchor) const;
-    bool snapPdfTextPoint(int page, const QPointF &pagePt, ReadSelection *sel, QPointF *anchor) const;
     QList<QPolygonF> pdfSelectionPolygons(const ReadSelection &sel, int page) const;
     QList<QRectF> normalizedRectList(const QList<QPolygonF> &polys) const;
     int inkAnchorLocalPage(const AnnotationRecord &a, int chapter) const;
@@ -787,6 +786,7 @@ private:
     int m_checkedTextPage = -1;
     int m_emptyPageNotice = -1;
     bool m_pageHasText = false;
+    int m_anchorGlyph = -1;
     QPointF m_pdfSelAnchorPt;
     QList<QPolygonF> m_pdfSelPolys; // normalized to the unrotated page
     QString m_selText;

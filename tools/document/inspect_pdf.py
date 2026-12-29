@@ -466,6 +466,8 @@ class SurfaceIndex:
         self.w, self.h = max(1, bounds.width), max(1, bounds.height)
         self.grid = defaultdict(list)
         self.large = []
+        self.images = []
+        self.scan_regions = None
         self.s = s
         self.budget = 2_000_000
 
@@ -539,6 +541,8 @@ class SurfaceIndex:
 
     def add(self, rect, seq, kind, color, alpha, obj):
         item = (tuple(rect), seq, kind, color, alpha, obj)
+        if kind == 'image' and obj.get('opacity', 0) >= .94 and not obj.get('maskSource'):
+            self.images.append(tuple(rect))
         xs, ys = self.cells(rect)
         if len(xs)*len(ys) >= 20:
             self.large.append(item)
@@ -546,6 +550,19 @@ class SurfaceIndex:
             for x in xs:
                 for y in ys:
                     self.grid[x, y].append(item)
+
+    def scan_at(self, rect, bounds):
+        # A scan may be tiled or painted *after* its search layer. A logo or
+        # an isolated patch over text is not sufficient evidence of a scan.
+        if self.scan_regions is None:
+            self.scan_regions = []
+            if 0 < len(self.images) <= 256:
+                tiles = [(clipped(r, bounds), 1) for r in self.images if intersection(r, bounds)]
+                regions = self.regions(tiles)
+                if sum(map(rect_area, regions)) >= .6 * rect_area(bounds):
+                    self.scan_regions = regions
+        return (self.scan_regions and self.reserve(len(self.scan_regions)) and
+                sum(overlap(rect, r) for r in self.scan_regions) >= .9)
 
     def candidates(self, rect):
         xs, ys = self.cells(rect)
@@ -753,6 +770,13 @@ def text_object(s, page, span, surfaces, bounds, paper, disabled=False, device=N
     if not text.strip():
         return
     rect, order = span['bbox'], span['seqno']
+    # Search layers often include a synthetic trailing space in the word
+    # advance. It can extend outside the crop box even when all letters fit.
+    if span['type'] == 3 and text != text.strip():
+        ink = [c[3] for c in span['chars'] if c[0] > 32 and rect_area(c[3]) > .001]
+        if ink:
+            rect = (min(r[0] for r in ink), min(r[1] for r in ink),
+                    max(r[2] for r in ink), max(r[3] for r in ink))
     box = geometry(page, rect)
     fg, alpha = rgb(span.get('color')), float(span.get('opacity', 1))
     paint = device.at(order) if device else {}
@@ -774,7 +798,11 @@ def text_object(s, page, span, surfaces, bounds, paper, disabled=False, device=N
                 for c in span['chars'])):
             reasons.append('pathClip')
             detail['visibleFraction'] = round(fraction, 3)
-    if size < 3:
+    # Horizontal scaling in OCR placeholder fonts can report a size smaller
+    # than 3 pt for a normal-height period or a narrow letter.
+    narrow_ocr = (span['type'] == 3 and 'glyphlessfont' in detail['font'].lower()
+                  and abs(span.get('dir', (1, 0))[0]) > .98 and rect[3]-rect[1] >= 3)
+    if size < 3 and not narrow_ocr:
         reasons.append('tiny')
     if alpha < .999:
         s.facts['transparent'] += 1
@@ -783,7 +811,6 @@ def text_object(s, page, span, surfaces, bounds, paper, disabled=False, device=N
     elif 0 < overlap(rect, bounds) < .7:
         reasons.append('clipped')
     bg = (1., 1., 1.)
-    under_image = False
     below, above = [], []
     if not disabled and 'outside' not in reasons:
         for surface, seq, kind, color, opacity, obj in sorted(surfaces.candidates(rect), key=lambda x: x[1]):
@@ -792,20 +819,22 @@ def text_object(s, page, span, surfaces, bounds, paper, disabled=False, device=N
                 below.append((surface, color, opacity))
                 if fraction >= .72:
                     if kind == 'image':
-                        under_image = True
                         bg = None
                     elif opacity >= .99:
-                        under_image = False
                         bg = color
                     elif bg:
                         bg = tuple(a*opacity + b*(1-opacity) for a, b in zip(color, bg))
             elif seq > order and opacity >= .94:
                 above.append((surface, kind, obj))
+    # Render mode 3 draws no ink. Image paint order alone cannot tell us
+    # whether its contents match the pixels. Keep non-image covers as risks.
+    if span['type'] == 3:
+        above = [item for item in above if item[1] != 'image']
     cover = surfaces.covers(rect, span['chars'], above)
     if span['type'] == 3:
-        if under_image and not cover and not disabled:
+        if not reasons and not cover and alpha >= .94 and surfaces.scan_at(rect, bounds):
             reasons.append('scanText')
-        else:
+        elif not reasons:
             reasons.append('invisible')
     elif alpha <= .01:
         reasons.append('transparent')

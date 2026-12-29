@@ -1,5 +1,6 @@
 #include "ReaderWindowFixture.h"
 #include "core/CoverFactory.h"
+#include "core/AnnotationGeometry.h"
 #include "core/LocalExtensions.h"
 #include <QClipboard>
 #include <QQmlComponent>
@@ -79,6 +80,20 @@ private slots:
         QCOMPARE(QImage(source).text(QStringLiteral("Comment")), QStringLiteral("PRIVATE-SHELF-TAG"));
     }
 
+    void glyphHitTesting()
+    {
+        WordLayer layer;
+        layer.text = QStringLiteral("中文\nAB");
+        layer.spans = {{0,1,{.1,.10,.02,.02}}, {1,2,{.12,.10,.02,.02}},
+                       {3,4,{.1,.13,.008,.02}}, {4,5,{.108,.13,.014,.02}}};
+        const QSizeF page(600, 840);
+        QCOMPARE(layer.nearestSpan({.121,.111}, page, false), 1);
+        QCOMPARE(layer.nearestSpan({.116,.123}, page, false), 0);
+        QCOMPARE(layer.nearestSpan({.116,.127}, page, true), 3);
+        QCOMPARE(layer.nearestSpan({.102,.14}, page, true), 2);
+        QCOMPARE(layer.nearestSpan({.7,.8}, page, false), -1);
+    }
+
     void directSelectionAndPointerModes()
     {
         open(QStringLiteral("article"));
@@ -112,6 +127,147 @@ private slots:
         key(Qt::Key_V);
         QCOMPARE(evaluate(QStringLiteral("appWindow.readerItem().pointerTool")).toString(), QStringLiteral("select"));
         QVERIFY(!reader->hasSelection());
+    }
+
+    void singleUnderlinePaintsAndCanBeRecoloured()
+    {
+        using namespace Qt::StringLiterals;
+        window->resize(1010, 720);
+        open(u"article"_s);
+        reader->fitPage();
+        const auto start = reader->textForReading(0).indexOf(u"Reading");
+        QVERIFY(start >= 0);
+        QVERIFY(reader->selectPageRange(0, int(start), int(start + 7)));
+        click(u"selectionColor"_s);
+        click(u"colorHexInput"_s);
+        key(Qt::Key_A, Qt::ControlModifier);
+        type(u"#DC176A"_s);
+        QTRY_COMPARE(visual(u"colorBlue"_s)->property("text").toString(), u"106"_s);
+        click(u"applyColor"_s);
+        QCOMPARE(library->preferences().value(u"annotationColor"_s).toString(), u"#dc176a"_s);
+        QVERIFY(reader->hasSelection());
+        click(u"underlineSelection"_s);
+        QVERIFY(!reader->hasSelection());
+        const auto mark = library->annotationRecords(u"article"_s).first();
+        QCOMPARE(mark.type, u"underline"_s);
+        QCOMPARE(mark.color, u"#dc176a"_s);
+        QCOMPARE(mark.rects.size(), 1);
+
+        // Assert on the composited window, not just the database or paintSpread.
+        // A QPicture with an empty bounding rect used to lose an isolated line.
+        const auto pixels = [&](const QColor &ink) {
+            auto *stage = visual(u"readingStage"_s);
+            const auto bounds = stage->mapRectToScene(stage->boundingRect());
+            const auto shot = window->grabWindow();
+            const auto image = shot.copy(QTransform::fromScale(shot.devicePixelRatio(), shot.devicePixelRatio())
+                                           .mapRect(bounds).toAlignedRect()).convertToFormat(QImage::Format_RGB32);
+            int hits = 0;
+            for (int y = 0; y < image.height(); ++y) {
+                const auto *row = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+                for (int x = 0; x < image.width(); ++x)
+                    if (qAbs(qRed(row[x]) - ink.red()) + qAbs(qGreen(row[x]) - ink.green())
+                        + qAbs(qBlue(row[x]) - ink.blue()) < 24) ++hits;
+            }
+            return hits;
+        };
+        QTRY_VERIFY(pixels(QColor(220, 23, 106)) > 12);
+        click(u"annotationsToggle"_s);
+        click(u"editAnnotation_"_s + mark.id);
+        click(u"noteColor"_s);
+        click(u"colorGreen"_s);
+        key(Qt::Key_A, Qt::ControlModifier);
+        type(u"91"_s);
+        click(u"applyColor"_s);
+        click(u"saveAnnotation"_s);
+        QCOMPARE(library->annotationRecords(u"article"_s).first().color, u"#dc5b6a"_s);
+        QCOMPARE(library->preferences().value(u"annotationColor"_s).toString(), u"#dc176a"_s);
+        backToShelf();
+        open(u"article"_s);
+        reader->rotateClockwise();
+        QTRY_VERIFY(pixels(QColor(220, 91, 106)) > 12);
+        QCOMPARE(pixels(QColor(220, 23, 106)), 0);
+        reader->rotateClockwise(); reader->rotateClockwise(); reader->rotateClockwise();
+        reader->removeAnnotation(mark.id);
+        QVERIFY(library->setPreference(u"annotationColor"_s, u"yellow"_s));
+        window->resize(1380,880);
+    }
+
+    void paletteKeyboardAndAreaUnderline()
+    {
+        using namespace Qt::StringLiterals;
+        window->resize(820,480);
+        open(u"article"_s);
+        key(Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(visual(u"toolFilter"_s) && visual(u"toolFilter"_s)->hasActiveFocus());
+        type(u"书签列表"_s);
+        QTRY_COMPARE(visual(u"toolResults"_s)->property("count").toInt(), 1);
+        key(Qt::Key_Return);
+        QTRY_COMPARE(evaluate(u"appWindow.readerItem().activePanel"_s).toString(), u"bookmarks"_s);
+        key(Qt::Key_Escape);
+        click(u"tool_area"_s);
+        auto *stage = visual(u"readingStage"_s);
+        const auto center = stage->mapToScene(stage->boundingRect().center());
+        drag(center, center + QPointF(61,16));
+        QVERIFY(reader->selectedIsPageArea());
+        click(u"selectionColor"_s);
+        click(u"preset_pink"_s);
+        key(Qt::Key_Escape);
+        QVERIFY(reader->hasSelection());
+        QCOMPARE(library->preferences().value(u"annotationColor"_s).toString(), u"yellow"_s);
+        key(Qt::Key_U, Qt::ControlModifier);
+        QTRY_VERIFY(!reader->hasSelection());
+        const auto mark = library->annotationRecords(u"article"_s).first();
+        QCOMPARE(mark.type, u"underline"_s);
+        QCOMPARE(mark.rects.size(), 1);
+        reader->removeAnnotation(mark.id);
+        click(u"tool_pen"_s);
+        click(u"penColor"_s);
+        click(u"preset_#8047d9"_s);
+        click(u"applyColor"_s);
+        QCOMPARE(reader->penColor(), u"#8047d9"_s);
+        drag(center - QPointF(30,14),center + QPointF(44,27));
+        const auto ink = library->annotationRecords(u"article"_s).first();
+        QVERIFY(ink.isInk());
+        QCOMPARE(ink.color, reader->penColor());
+        QVERIFY(reader->undoInk());
+        reader->setPenColor(u"blue"_s);
+        reader->setPenMode(false);
+        window->resize(1380,880);
+    }
+
+    void thinGlyphsStayOnOneBaseline()
+    {
+        const QSizeF paper(600, 840);
+        const auto box = [&](int x, int y, int w, int h) {
+            return QRectF(x / paper.width(), y / paper.height(), w / paper.width(), h / paper.height());
+        };
+        const QList<QRectF> boxes{
+            box(20, 75, 39, 8), box(60, 80, 2, 2), box(68, 75, 39, 8),
+            box(108, 78, 8, 1), box(117, 75, 22, 8),
+            box(173, 75, 39, 8), // a separate column
+            box(21, 91, 2, 2), box(29, 86, 39, 8), // a new line starts with punctuation
+            box(72, 85, 4, 1) // superscript outside the line
+        };
+        const auto lines = annotationLines(boxes, paper);
+        QCOMPARE(lines.size(), 4);
+        QCOMPARE(lines[0], boxes[0].united(boxes[4]));
+        QCOMPARE(lines[1], boxes[5]);
+        QCOMPARE(lines[2], boxes[6].united(boxes[7]));
+        QCOMPARE(lines[3], boxes[8]);
+        QCOMPARE(annotationLines(lines, paper), lines);
+    }
+
+    void retainedPunctuationSpacing()
+    {
+        // Full-width punctuation can leave six points of side bearing for
+        // a line whose glyphs are only seven points tall.
+        const QSizeF paper(595, 842);
+        const auto box = [&](int x, int y, int w, int h) {
+            return QRectF(x / paper.width(), y / paper.height(), w / paper.width(), h / paper.height());
+        };
+        const auto sentence = annotationLines({box(92,335,49,7), box(147,335,89,7)}, paper);
+        QCOMPARE(sentence.size(), 1);
+        QCOMPARE(sentence.first(), box(92,335,144,7));
     }
 
     void imageOnlyAtHighZoom()

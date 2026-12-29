@@ -37,6 +37,7 @@ Item {
     signal inspectionRequested()
 
     function redactSelection() { organizer.show(true) }
+    function organize() { organizer.show() }
     function open(which = 0) {
         showAssociated = false
         section = which

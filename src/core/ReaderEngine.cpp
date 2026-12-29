@@ -1,5 +1,7 @@
 #include "core/UiText.h"
 #include "ReaderEngine.h"
+#include "AnnotationColors.h"
+#include "AnnotationGeometry.h"
 #include "BookLoader.h"
 #include "PdfWorkspace.h"
 #include "PdfStudio.h"
@@ -305,13 +307,20 @@ ReaderEngine::ReaderEngine(LibraryModel *library, QObject *parent)
     m_theme = s.value(QStringLiteral("reader/theme"), QStringLiteral("paper")).toString();
     m_dualPage = s.value(QStringLiteral("reader/dualPage"), false).toBool();
     m_pageAnimation = s.value(QStringLiteral("reader/pageAnimation"), true).toBool();
+#ifndef MOREAD_LITE
     m_allowNetwork = s.value(QStringLiteral("network/allowLookup"), false).toBool();
+#endif
 
     m_defaultSettings = currentSettingsMap();
     if (m_library) {
         m_allowNetwork = m_library->preferences().value(QStringLiteral("allowLookup")).toBool();
+        m_penColor = m_library->preferences().value(QStringLiteral("penColor"), m_penColor).toString();
         connect(m_library, &LibraryModel::clearCachesRequested, this, &ReaderEngine::clearPageCache);
         connect(m_library, &LibraryModel::preferenceChanged, this, [this](const QString &key) {
+            if (key == u"penColor") {
+                m_penColor = m_library->preferences().value(key).toString();
+                emit penSettingsChanged();
+            }
             if (key == u"uiLanguage") {
                 emit shortcutsChanged();
                 emit themeChanged();
@@ -2909,6 +2918,7 @@ void ReaderEngine::clearLoaded()
     m_selFixedRect = QRectF();
     m_selText.clear();
     m_pdfSelPage = -1;
+    m_anchorGlyph = -1;
     m_pdfSelAnchorPt = QPointF();
     m_pdfSelPolys.clear();
     m_fixedHighlightPage = -1;
@@ -4456,31 +4466,21 @@ QTransform ReaderEngine::pageNormToTarget(int page, const QRectF &t) const
     return base;
 }
 
+QColor ReaderEngine::swatchColor(const QString &key, bool dark) const
+{
+    return AnnotationColors::stroke(key, dark);
+}
+
 QColor ReaderEngine::annotationColor(const QString &key) const
 {
-    const bool dark = currentTheme().dark;
-    if (key == QStringLiteral("green"))
-        return dark ? QColor(QStringLiteral("#7BC892")) : QColor(QStringLiteral("#2F8F5B"));
-    if (key == QStringLiteral("blue"))
-        return dark ? QColor(QStringLiteral("#79B8EE")) : QColor(QStringLiteral("#2F75B8"));
-    if (key == QStringLiteral("pink"))
-        return dark ? QColor(QStringLiteral("#EE8FAE")) : QColor(QStringLiteral("#C24E7B"));
-    return dark ? QColor(QStringLiteral("#E8C15C")) : QColor(QStringLiteral("#C08A18"));
+    return swatchColor(key, currentTheme().dark);
 }
 
 QColor ReaderEngine::annotationFill(const QString &key) const
 {
     const bool dark = currentTheme().dark;
-    QColor c;
-    if (key == QStringLiteral("green"))
-        c = dark ? QColor(QStringLiteral("#3E7F58")) : QColor(QStringLiteral("#9FD8A6"));
-    else if (key == QStringLiteral("blue"))
-        c = dark ? QColor(QStringLiteral("#3A6C98")) : QColor(QStringLiteral("#9ECBF0"));
-    else if (key == QStringLiteral("pink"))
-        c = dark ? QColor(QStringLiteral("#8E4967")) : QColor(QStringLiteral("#F3B1C8"));
-    else
-        c = dark ? QColor(QStringLiteral("#9C7A2E")) : QColor(QStringLiteral("#F2D262"));
-    c.setAlpha(dark ? 125 : 175);
+    QColor c = AnnotationColors::fill(key, dark);
+    c.setAlpha(AnnotationColors::isRgb(key) ? 98 : (dark ? 125 : 175));
     return c;
 }
 
@@ -4642,6 +4642,7 @@ void ReaderEngine::clearSelectionInternal()
     m_selFixedAnchor = QPointF();
     m_selFixedRect = QRectF();
     m_pdfSelPage = -1;
+    m_anchorGlyph = -1;
     m_pdfSelAnchorPt = QPointF();
     m_pdfSelPolys.clear();
     m_selText.clear();
@@ -4730,48 +4731,39 @@ bool ReaderEngine::beginSelection(qreal x, qreal y, bool forceBox)
         const FixedHit h = hitTestFixedPoint(pt);
         if (h.page < 0 || !h.target.contains(pt))
             return false;
-        if (!forceBox && hasFixedText() && m_checkedTextPage != h.page) {
-            m_checkedTextPage = h.page;
-            m_pageHasText = !fixedText(h.page).trimmed().isEmpty();
-        }
-        // An image-only page still accepts clicks on links, fields and notes.
-        // Skip all caret probes during a drag and explain on release.
-        if (!forceBox && h.page == m_checkedTextPage && !m_pageHasText) {
-            m_pdfSelPage = h.page;
-            m_selActive = true;
-            return true;
-        }
-        if (!forceBox && (m_ocrPages.contains(h.page) || m_book->wordPage)) {
-            const auto layer = pageWords(h.page);
-            const int pos = layer.caret(h.norm, false);
-            if (pos < 0) return false;
-            m_pdfSelPage = h.page;
-            m_selActive = true;
-            m_selAnchor = pos;
-            return true;
-        }
-        if (!forceBox && hasFixedText() && m_pdf) {
-            qreal pw = 0.0, ph = 0.0;
-            fixedPageRawSize(h.page, &pw, &ph);
-            const QPointF pagePt(h.norm.x() * pw, h.norm.y() * ph);
-            ReadSelection sel = m_pdf->getSelection(h.page, pagePt, pagePt);
-            QPointF snap;
-            if (snapPdfTextPoint(h.page, pagePt, &sel, &snap)) {
-                const QList<QPolygonF> polys = pdfSelectionPolygons(sel, h.page);
-                if (!polys.isEmpty()) {
+        if (!forceBox && hasFixedText()) {
+            // Build one selectable page inside the existing reader sandbox.
+            // Glyph indices refer only to this layer, never to Qt search offsets.
+            const bool words = m_ocrPages.contains(h.page) || m_book->wordPage;
+            if (!words && m_nativePdf) {
+                const auto &layer = m_nativePdf->selectionLayer(h.page);
+                if (!layer.spans.isEmpty()) {
+                    m_checkedTextPage = h.page;
+                    m_pageHasText = true;
                     m_pdfSelPage = h.page;
-                    m_pdfSelAnchorPt = snap;
-                    m_pdfSelPolys = polys;
-                    m_selText = sel.text().trimmed();
-                    m_selIsImage = false;
+                    m_anchorGlyph = layer.nearestSpan(h.norm, m_pdf->pagePointSize(h.page), false);
+                    m_selPos = -1;
                     m_selActive = true;
-                    // The selection toolbar appears once the drag actually extends the range.
                     return true;
                 }
             }
-            // Starting on whitespace must not silently change the active tool.
+            if (m_checkedTextPage != h.page) {
+                m_checkedTextPage = h.page;
+                m_pageHasText = !fixedText(h.page).trimmed().isEmpty();
+            }
+            if (m_pageHasText && words) {
+                const auto layer = pageWords(h.page);
+                const auto paper = pageNormToTarget(h.page, h.target).mapRect(QRectF(0, 0, 1, 1)).size();
+                const int pos = layer.caret(h.norm, false, m_rotation % 180 ? paper.transposed() : paper);
+                if (pos < 0) return false;
+                m_selAnchor = pos;
+            } else if (m_pageHasText && m_pdf) {
+                // Generated pages and unsupported layouts keep the Qt fallback.
+                const auto size = m_pdf->pagePointSize(h.page);
+                m_pdfSelAnchorPt = {h.norm.x()*size.width(), h.norm.y()*size.height()};
+            }
+            // Image-only pages still accept clicks on links, fields and notes.
             m_pdfSelPage = h.page;
-            m_pdfSelAnchorPt = pagePt;
             m_selActive = true;
             return true;
         }
@@ -4809,8 +4801,10 @@ void ReaderEngine::updateSelection(qreal x, qreal y)
             const auto layer = pageWords(m_pdfSelPage);
             const auto target = fixedPageTargetAt(m_pdfSelPage);
             if (target.isEmpty()) return;
-            const auto cursor = pageNormToTarget(m_pdfSelPage, target).inverted().map(pt);
-            const auto pos = layer.caret(cursor, true);
+            const auto transform = pageNormToTarget(m_pdfSelPage, target);
+            const auto cursor = transform.inverted().map(pt);
+            const auto paper = transform.mapRect(QRectF(0, 0, 1, 1)).size();
+            const auto pos = layer.caret(cursor, true, m_rotation % 180 ? paper.transposed() : paper);
             if (pos < 0) return;
             const int from = qMin(m_selAnchor, pos), to = qMax(m_selAnchor, pos);
             m_selText = layer.text.mid(from, to - from).trimmed();
@@ -4822,30 +4816,30 @@ void ReaderEngine::updateSelection(qreal x, qreal y)
             const QRectF target = fixedPageTargetAt(m_pdfSelPage);
             if (target.isEmpty())
                 return;
-            qreal pw = 0.0, ph = 0.0;
-            fixedPageRawSize(m_pdfSelPage, &pw, &ph);
-            QPointF n = pageNormToTarget(m_pdfSelPage, target).inverted().map(pt);
-            n.setX(qBound(0.0, n.x(), 1.0));
-            n.setY(qBound(0.0, n.y(), 1.0));
-            const QPointF pagePt(n.x() * pw, n.y() * ph);
-            ReadSelection sel = m_pdf->getSelection(m_pdfSelPage, m_pdfSelAnchorPt, pagePt);
-            if (!sel.isValid() || sel.text().trimmed().isEmpty()) {
-                ReadSelection probeSel = m_pdf->getSelection(m_pdfSelPage, pagePt, pagePt);
-                QPointF snap;
-                if (snapPdfTextPoint(m_pdfSelPage, pagePt, &probeSel, &snap)) {
-                    const ReadSelection ranged = m_pdf->getSelection(m_pdfSelPage, m_pdfSelAnchorPt, snap);
-                    if (ranged.isValid())
-                        sel = ranged;
+            const auto size = m_pdf->pagePointSize(m_pdfSelPage);
+            const auto n = pageNormToTarget(m_pdfSelPage, target).inverted().map(pt);
+            if (m_nativePdf) {
+                const auto &layer = m_nativePdf->selectionLayer(m_pdfSelPage);
+                if (!layer.spans.isEmpty()) {
+                    if (m_anchorGlyph < 0 || m_anchorGlyph >= layer.spans.size()) return;
+                    const int pos = layer.nearestSpan(n, size, true);
+                    if (pos < 0 || pos == m_selPos) return;
+                    m_selPos = pos;
+                    const int first = qMin(pos, m_anchorGlyph), last = qMax(pos, m_anchorGlyph);
+                    const int from = layer.spans[first].start, to = layer.spans[last].end;
+                    m_selText = layer.text.mid(from, to - from).trimmed();
+                    m_selText.replace(QStringLiteral(" \n"), QStringLiteral("\n"));
+                    m_pdfSelPolys.clear();
+                    for (int i = first; i <= last; ++i)
+                        m_pdfSelPolys.append(QPolygonF(layer.spans[i].box));
+                    emit selectionChanged();
+                    return;
                 }
             }
-            if (!sel.isValid())
-                return;
-            const QList<QPolygonF> polys = pdfSelectionPolygons(sel, m_pdfSelPage);
-            if (polys.isEmpty())
-                return;
-            m_pdfSelPolys = polys;
+            const QPointF pagePt(qBound(0., n.x(), 1.) * size.width(), qBound(0., n.y(), 1.) * size.height());
+            const auto sel = m_pdf->getSelection(m_pdfSelPage, m_pdfSelAnchorPt, pagePt);
+            m_pdfSelPolys = pdfSelectionPolygons(sel, m_pdfSelPage);
             m_selText = sel.text().trimmed();
-            m_selIsImage = false;
             emit selectionChanged();
             return;
         }
@@ -5004,9 +4998,8 @@ QString ReaderEngine::addAnnotationFromSelection(const QString &type, const QStr
     a.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     a.type = type == QStringLiteral("underline") ? QStringLiteral("underline")
              : (type == QStringLiteral("note") ? QStringLiteral("note") : QStringLiteral("highlight"));
-    a.color = (color == QStringLiteral("green") || color == QStringLiteral("blue") || color == QStringLiteral("pink"))
-                  ? color
-                  : QStringLiteral("yellow");
+    a.color = AnnotationColors::normalized(color);
+    if (a.color.isEmpty()) return {};
     a.note = note;
     if (a.type == QStringLiteral("note") && a.note.trimmed().isEmpty())
         a.type = QStringLiteral("highlight");
@@ -5014,19 +5007,17 @@ QString ReaderEngine::addAnnotationFromSelection(const QString &type, const QStr
 
     if (m_book->fixedLayout) {
         if (m_pdfSelPage >= 0 && !m_pdfSelPolys.isEmpty()) {
-            // PDF text-layer selection: keep one normalized rect per text line.
+            // Scanned pages often provide one box per word. Bridge adjacent
+            // fragments on a common baseline, never a gutter or another line.
             a.page = m_pdfSelPage;
             a.chapter = m_pdfSelPage;
-            QRectF bbox;
-            for (const QPolygonF &poly : std::as_const(m_pdfSelPolys)) {
-                const QRectF r = poly.boundingRect();
-                if (r.width() > 0.0008 && r.height() > 0.0008) {
-                    a.rects.append(r);
-                    bbox = bbox.isNull() ? r : bbox.united(r);
-                }
-            }
+            qreal pw = 0, ph = 0;
+            fixedPageRawSize(a.page, &pw, &ph);
+            a.rects = annotationLines(normalizedRectList(m_pdfSelPolys), QSizeF(pw, ph));
             if (a.rects.isEmpty())
                 return QString();
+            QRectF bbox;
+            for (const auto &r : std::as_const(a.rects)) bbox = bbox.united(r);
             a.x = bbox.x();
             a.y = bbox.y();
             a.w = bbox.width();
@@ -5045,7 +5036,7 @@ QString ReaderEngine::addAnnotationFromSelection(const QString &type, const QStr
             a.globalPage = m_selFixedPage;
             a.progress = m_totalPages > 1 ? qBound(0.0, qreal(a.page) / qreal(m_totalPages - 1), 1.0) : 1.0;
             if (a.type == QStringLiteral("underline"))
-                a.type = QStringLiteral("highlight");
+                a.rects.append(m_selFixedRect);
         }
     } else {
         QTextDocument *doc = m_docs.at(m_selChapter).get();
@@ -5145,9 +5136,9 @@ void ReaderEngine::removeAnnotation(const QString &annotationId)
         reloadAnnotations();
 }
 
-bool ReaderEngine::updateAnnotationNote(const QString &annotationId, const QString &note)
+bool ReaderEngine::updateAnnotationNote(const QString &annotationId, const QString &note, const QString &color)
 {
-    if (!m_library || m_bookId.isEmpty() || !m_library->updateAnnotationNote(m_bookId, annotationId, note))
+    if (!m_library || m_bookId.isEmpty() || !m_library->updateAnnotationNote(m_bookId, annotationId, note, color))
         return false;
     reloadAnnotations();
     return true;
@@ -5240,18 +5231,39 @@ void ReaderEngine::drawFixedTextRects(QPainter *p, const QTransform &t, const An
 {
     const bool dark = currentTheme().dark;
     QColor fill = annotationFill(a.color);
-    fill.setAlpha(dark ? 105 : 145);
+    fill.setAlpha(AnnotationColors::isRgb(a.color) ? 95 : (dark ? 105 : 145));
     const QColor stroke = annotationColor(a.color);
-    for (const QRectF &nr : a.rects) {
+    // Keep older fragmented marks readable without rewriting the library.
+    const bool underline = a.type == u"underline";
+    const auto lines = underline && a.rects.size() > 1
+        ? annotationLines(a.rects, QSizeF(std::hypot(t.m11(), t.m12()), std::hypot(t.m21(), t.m22())))
+        : a.rects;
+    for (const QRectF &nr : lines) {
         const QRectF r = t.mapRect(nr);
         if (r.width() <= 0.0 || r.height() <= 0.0)
             continue;
-        if (a.type == QStringLiteral("underline")) {
-            QPen pen(stroke);
-            pen.setWidthF(qMax(1.4, qMin(r.height(), r.width()) * 0.085));
-            pen.setCapStyle(Qt::RoundCap);
-            p->setPen(pen);
-            p->drawLine(t.map(nr.bottomLeft()), t.map(nr.bottomRight()));
+        if (underline) {
+            // A lone horizontal/vertical drawLine can have an empty recorded
+            // QPicture extent. The scene graph then discards the whole overlay.
+            // Paint a solid band with real area, even for rotated pages.
+            const QPointF left = t.map(nr.bottomLeft());
+            const QPointF right = t.map(nr.bottomRight());
+            const QPointF down = left - t.map(nr.topLeft());
+            const auto height = std::hypot(down.x(), down.y());
+            if (height <= 0) continue;
+            const qreal thickness = qBound(2.0, height * 0.115, 4.5);
+            const auto pad = thickness / 2;
+            QRectF band = QRectF(left, right).normalized().adjusted(-pad, -pad, pad, pad);
+            band.translate(down * (qMin(1.5, pad) / height));
+            p->setPen(Qt::NoPen);
+            const auto lightness = qGray(stroke.rgb());
+            if (lightness > 200 || (m_pdfDark && lightness < 85)) {
+                // Keep a contrasting rim without changing the chosen sRGB.
+                p->setBrush(lightness > 200 ? QColor(0, 0, 0, 105) : QColor(255, 255, 255, 155));
+                p->drawRoundedRect(band.adjusted(-0.8, -0.8, 0.8, 0.8), pad + 0.8, pad + 0.8);
+            }
+            p->setBrush(stroke);
+            p->drawRoundedRect(band, pad, pad);
         } else {
             p->setPen(Qt::NoPen);
             p->setBrush(fill);
@@ -5265,13 +5277,12 @@ void ReaderEngine::drawFixedAnnotations(QPainter *p, int page, const QRectF &tar
     if (target.width() <= 0.0 || target.height() <= 0.0)
         return;
     const QTransform t = pageNormToTarget(page, target);
-    for (const AnnotationRecord &a : m_annotations) {
+    // Draw translucent fills first and keep strokes readable on top.
+    for (auto it = m_annotations.crbegin(); it != m_annotations.crend(); ++it) {
+        const auto &a = *it;
         if (a.page != page)
             continue;
-        if (a.isInk()) {
-            drawInkStroke(p, target, a.points, a.stroke > 0.0 ? a.stroke : 0.0065, annotationColor(a.color), page);
-            continue;
-        }
+        if (a.isInk() || a.type == u"underline") continue;
         if (a.hasRects()) {
             drawFixedTextRects(p, t, a);
             continue;
@@ -5286,6 +5297,14 @@ void ReaderEngine::drawFixedAnnotations(QPainter *p, int page, const QRectF &tar
         p->setPen(pen);
         p->setBrush(fill);
         p->drawRoundedRect(r, 3.0, 3.0);
+    }
+    for (auto it = m_annotations.crbegin(); it != m_annotations.crend(); ++it) {
+        const auto &a = *it;
+        if (a.page != page) continue;
+        if (a.isInk())
+            drawInkStroke(p, target, a.points, a.stroke > 0.0 ? a.stroke : 0.0065, annotationColor(a.color), page);
+        else if (a.type == u"underline")
+            drawFixedTextRects(p, t, a);
     }
 }
 
@@ -5317,12 +5336,13 @@ void ReaderEngine::setPenWidth(int value)
 
 void ReaderEngine::setPenColor(const QString &value)
 {
-    if (value != QStringLiteral("yellow") && value != QStringLiteral("green") && value != QStringLiteral("blue")
-        && value != QStringLiteral("pink"))
+    const auto key = AnnotationColors::normalized(value);
+    if (key.isEmpty() || m_penColor == key) return;
+    if (m_library) {
+        m_library->setPreference(QStringLiteral("penColor"), key);
         return;
-    if (m_penColor == value)
-        return;
-    m_penColor = value;
+    }
+    m_penColor = key;
     emit penSettingsChanged();
 }
 
@@ -5977,48 +5997,6 @@ void ReaderEngine::goForward()
 // PDF text-layer helpers
 // ---------------------------------------------------------------------------
 
-bool ReaderEngine::pdfTextSelectionAt(int page, const QPointF &pagePt, ReadSelection *sel, QPointF *anchor) const
-{
-    if (!m_pdf)
-        return false;
-    // Qt PDF treats zero-length selections as invalid, so probe with short intervals around the
-    // point; the centre of a tiny valid selection is a reliable caret/anchor position.
-    static const QPointF deltas[] = {{3.0, 0.0}, {-3.0, 0.0}, {0.0, 3.0}, {0.0, -3.0}};
-    for (const QPointF &d : deltas) {
-        const ReadSelection s = m_pdf->getSelection(page, pagePt, pagePt + d);
-        if (s.isValid() && !s.text().trimmed().isEmpty()) {
-            const QRectF br = s.boundingRectangle();
-            if (sel)
-                *sel = s;
-            if (anchor)
-                *anchor = br.isNull() ? pagePt : br.center();
-            return true;
-        }
-    }
-    return false;
-}
-
-bool ReaderEngine::snapPdfTextPoint(int page, const QPointF &pagePt, ReadSelection *sel, QPointF *anchor) const
-{
-    if (pdfTextSelectionAt(page, pagePt, sel, anchor))
-        return true;
-    // First probe vertically (text lines run horizontally), then combine with small horizontal
-    // offsets for presses that land in the page margin next to a line.
-    static const double dys[] = {-4.0, 4.0, -8.0, 8.0, -12.0, 12.0};
-    for (double dy : dys) {
-        if (pdfTextSelectionAt(page, pagePt + QPointF(0.0, dy), sel, anchor))
-            return true;
-    }
-    static const double dxs[] = {-8.0, 8.0, -16.0, 16.0};
-    for (double dx : dxs) {
-        for (double dy : dys) {
-            if (pdfTextSelectionAt(page, pagePt + QPointF(dx, dy), sel, anchor))
-                return true;
-        }
-    }
-    return false;
-}
-
 QList<QPolygonF> ReaderEngine::pdfSelectionPolygons(const ReadSelection &sel, int page) const
 {
     QList<QPolygonF> out;
@@ -6222,6 +6200,7 @@ bool isReservedShortcut(const QString &clean)
         QStringLiteral("Ctrl+,"), QStringLiteral("Ctrl+G"), QStringLiteral("Ctrl+O"), QStringLiteral("Ctrl+C"), QStringLiteral("Ctrl+Shift+="),
         QStringLiteral("Ctrl+Tab"), QStringLiteral("Ctrl+Shift+Tab"), QStringLiteral("Ctrl+W"), QStringLiteral("Ctrl+T"),
         QStringLiteral("F6"), QStringLiteral("Ctrl+Shift+P"), QStringLiteral("Ctrl+A"), QStringLiteral("Tab"),
+        QStringLiteral("Ctrl+K"), QStringLiteral("Ctrl+U"), QStringLiteral("Ctrl+H"),
         QStringLiteral("Ctrl+S"), QStringLiteral("Ctrl+Shift+S"), QStringLiteral("Ctrl+\\")};
     return reserved.contains(clean);
 }
@@ -6421,6 +6400,9 @@ void ReaderEngine::stopSpeaking()
 
 void ReaderEngine::setAllowNetwork(bool value)
 {
+#ifdef MOREAD_LITE
+    return;
+#endif
     if (m_library) {
         m_library->setPreference(QStringLiteral("allowLookup"), value);
         return;
@@ -6434,9 +6416,15 @@ void ReaderEngine::setAllowNetwork(bool value)
 
 void ReaderEngine::lookupText(const QString &text) { lookup(text, false, false, false); }
 void ReaderEngine::lookupOffline(const QString &text) { lookup(text, true, false, false); }
+#ifdef MOREAD_LITE
+bool ReaderEngine::localTranslationAvailable() const { return false; }
+void ReaderEngine::translateLocal(const QString &) {}
+void ReaderEngine::translateText(const QString &, bool) {}
+#else
 bool ReaderEngine::localTranslationAvailable() const { return TranslationClient::localAvailable(); }
 void ReaderEngine::translateLocal(const QString &text) { lookup(text, true, true, false); }
 void ReaderEngine::translateText(const QString &text, bool once) { lookup(text, false, true, once); }
+#endif
 
 void ReaderEngine::lookup(const QString &text, bool localOnly, bool forceTranslation, bool once)
 {
@@ -6456,6 +6444,11 @@ void ReaderEngine::lookup(const QString &text, bool localOnly, bool forceTransla
         emit lookupChanged();
         emit lookupsUpdated();
     };
+#ifdef MOREAD_LITE
+    const auto local=m_library && query.size()<=4096 ? m_library->localDefinition(query) : QString{};
+    if (local.isEmpty()) return finish(uiTr("离线词典未收录这段文字，请尝试选取单个词语。"),uiTr("未找到释义"),false);
+    return finish(local,uiTr("本地释义"),true);
+#else
     if (query.size() > 4096)
         return finish(uiTr("一次可翻译至多 4096 个字符。请缩小选区，原文没有发送。"), uiTr("选区过长"), false);
     if (!forceTranslation && m_library) {
@@ -6486,12 +6479,15 @@ void ReaderEngine::lookup(const QString &text, bool localOnly, bool forceTransla
     auto prefs = m_library ? m_library->preferences() : QVariantMap();
     if (offline) prefs.insert(QStringLiteral("translationService"), QStringLiteral("local"));
     m_translator->start(query, prefs);
+#endif
 }
 
 void ReaderEngine::closeLookup()
 {
     if (!m_lookupVisible) return;
+#ifndef MOREAD_LITE
     if (m_translator) m_translator->cancel();
+#endif
     m_lookupVisible = m_lookupLoading = m_lookupSuccess = false;
     m_lookupQuery.clear();
     m_lookupResult.clear();

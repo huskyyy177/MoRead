@@ -104,6 +104,8 @@ void ensureSchema(QSqlDatabase &db)
     q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS dict_words ON dictionaries(term)"));
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS citation_meta (book_id TEXT PRIMARY KEY, json TEXT)"));
     q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS search_state (book_id TEXT PRIMARY KEY,stamp TEXT)"));
+    q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS search_tables (book_id TEXT NOT NULL,chapter INTEGER NOT NULL,"
+                          "block INTEGER NOT NULL,tsv TEXT NOT NULL,PRIMARY KEY(book_id,chapter,block)) WITHOUT ROWID"));
     q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(book_id)"));
     q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_annotations_book ON annotations(book_id)"));
     q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_sessions_started ON reading_sessions(started_at)"));
@@ -746,7 +748,8 @@ bool LibraryStore::removeBooks(const QStringList &ids)
     const QStringList tables = {QStringLiteral("book_authors"), QStringLiteral("book_collections"),
         QStringLiteral("book_tags"), QStringLiteral("bookmarks"), QStringLiteral("annotations"), QStringLiteral("removed_pdf_notes"),
         QStringLiteral("reading_progress"), QStringLiteral("reading_sessions"), QStringLiteral("book_settings"),
-        QStringLiteral("margin_notes"), QStringLiteral("citation_meta"), QStringLiteral("ocr_pages"), QStringLiteral("ocr_history"), QStringLiteral("ocr_queue"), QStringLiteral("search_index"), QStringLiteral("search_state")};
+        QStringLiteral("margin_notes"), QStringLiteral("citation_meta"), QStringLiteral("ocr_pages"), QStringLiteral("ocr_history"), QStringLiteral("ocr_queue"),
+        QStringLiteral("search_index"), QStringLiteral("search_state"), QStringLiteral("search_tables")};
     return transaction(db, [&] {
         for (const auto &id : ids) {
             if (!execute(db, QStringLiteral("DELETE FROM books WHERE id=?"), {id}, true))
@@ -1436,9 +1439,29 @@ QVariantMap LibraryStore::ocrStats()
     return {{QStringLiteral("pages"), q.value(0).toInt()}, {QStringLiteral("bytes"), q.value(1).toLongLong()}};
 }
 
+QString LibraryStore::docxRevision(const QString &path)
+{
+    const QFileInfo file(path);
+    if (!file.isFile()) return {};
+    return QStringLiteral("docx3:%1:%2:%3").arg(file.size()).arg(file.lastModified().toMSecsSinceEpoch()).arg(file.absoluteFilePath());
+}
+
+bool LibraryStore::tableCurrent(const QString &id, const QString &revision, int chapter, int block, const QString &body)
+{
+    if (revision.isEmpty() || body.isEmpty()) return false;
+    QSqlQuery query(openDb());
+    query.prepare(QStringLiteral("SELECT t.tsv FROM search_tables t JOIN search_state s USING(book_id) "
+                                 "WHERE t.book_id=? AND s.stamp=? AND t.chapter=? AND t.block=?"));
+    query.addBindValue(id);
+    query.addBindValue(revision);
+    query.addBindValue(chapter);
+    query.addBindValue(block);
+    return query.exec() && query.next() && query.value(0).toString() == body;
+}
+
 bool LibraryStore::rebuildSearchStream(const QString &bookId, int count,
                                        const std::function<bool(int, int &, QString &)> &read, const QString &stamp,
-                                       const QString &workerDbPath)
+                                       const QString &workerDbPath, const BookData *book)
 {
     auto update = [&](QSqlDatabase db) {
         // Stage into this connection's temporary database first. Reading the
@@ -1466,6 +1489,15 @@ bool LibraryStore::rebuildSearchStream(const QString &bookId, int count,
             return true;
         })) return false;
         return transaction(db, [&] {
+            if (!execute(db, QStringLiteral("DELETE FROM search_tables WHERE book_id=?"), {bookId})) return false;
+            if (book && book->format == BookFormat::Docx) {
+                for (int i = 0; i < book->chapters.size(); ++i) {
+                    const auto &tables = book->chapters.at(i).tables;
+                    for (int j = 0; j < tables.size(); ++j)
+                        if (!execute(db, QStringLiteral("INSERT INTO search_tables(book_id,chapter,block,tsv) VALUES(?,?,?,?)"),
+                                     {bookId, i, j, tables.at(j)})) return false;
+                }
+            }
             return execute(db, QStringLiteral("INSERT OR REPLACE INTO search_state(book_id,stamp) SELECT id,? FROM books WHERE id=?"),
                            {stamp, bookId}, true)
                 && execute(db, QStringLiteral("DELETE FROM search_index WHERE book_id=? AND (page IS NULL OR page<>-1)"), {bookId})
@@ -1514,6 +1546,7 @@ void LibraryStore::removeSearchIndex(const QString &bookId)
     QSqlDatabase db = openDb();
     transaction(db, [&] {
         return execute(db, QStringLiteral("DELETE FROM search_index WHERE book_id=? AND (page IS NULL OR page<>-1)"), {bookId})
+            && execute(db, QStringLiteral("DELETE FROM search_tables WHERE book_id=?"), {bookId})
             && execute(db, QStringLiteral("DELETE FROM search_state WHERE book_id=?"), {bookId});
     });
 }

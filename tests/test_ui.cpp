@@ -68,6 +68,7 @@ private slots:
     void pageFieldShortcutsAndScrub()
     {
         open(library->findBookId(QStringLiteral("阅读的艺术")));
+        reader->goToPage(0);
         key(Qt::Key_G, Qt::ControlModifier);
         auto *input = item(QStringLiteral("pageInput"));
         QVERIFY(input && input->hasActiveFocus());
@@ -169,6 +170,11 @@ private slots:
 
     void librarySearchOpensMatchingPdfPage()
     {
+        QTRY_VERIFY(visual(QStringLiteral("shelfTextSearch")));
+        click(QStringLiteral("shelfTextSearch"));
+        QTRY_VERIFY(visual(QStringLiteral("libraryFullText")) && visual(QStringLiteral("libraryFullText"))->hasActiveFocus());
+        key(Qt::Key_Escape);
+        QTRY_VERIFY(!visual(QStringLiteral("libraryFullText")));
         key(Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(visual(QStringLiteral("libraryFullText")) && visual(QStringLiteral("libraryFullText"))->hasActiveFocus());
         type(QStringLiteral("让阅读来到身边"));

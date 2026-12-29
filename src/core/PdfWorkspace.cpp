@@ -1,5 +1,7 @@
 #include "core/UiText.h"
 #include "PdfWorkspace.h"
+#include "AnnotationColors.h"
+#include "AnnotationGeometry.h"
 #include "BookData.h"
 #include <QColor>
 #include <QDateTime>
@@ -559,6 +561,39 @@ struct PdfWorkspace::Impl {
         return image;
     }
 
+    // Keep standard /Underline and /QuadPoints for editing, with a normal
+    // appearance that remains legible when a small-font page is fitted to
+    // the window. Coordinates here are in the PDF's original user space,
+    // so rotated pages and pages with an offset crop box work as well.
+    void underlineAppearance(pdf_annot *annot, pdf_obj *obj, const QColor &color)
+    {
+        auto *rect = get(obj, "Rect");
+        auto *points = get(obj, "QuadPoints");
+        const auto box = MU(pdf_to_rect(ctx, rect));
+        const int count = MU(pdf_array_len(ctx, points)) / 8;
+        if (count < 1 || fz_is_empty_rect(box)) return;
+        auto *data = MU(fz_new_buffer(ctx, 256));
+        const auto release = qScopeGuard([&] { fz_drop_buffer(ctx, data); });
+        const auto draw = [&](bool edge) {
+            if (edge) MU(fz_append_string(ctx, data, ".46 G\n"));
+            else MU(fz_append_printf(ctx, data, "%g %g %g RG\n", color.redF(), color.greenF(), color.blueF()));
+            for (int i = 0; i < count; ++i) {
+                const auto q = MU(pdf_to_quad(ctx, points, i * 8));
+                const auto height = std::hypot(q.ul.x - q.ll.x, q.ul.y - q.ll.y);
+                const auto width = qBound(1.25f, height * .077f, 3.0f) + (edge ? .85f : 0.f);
+                const auto baseline = [](fz_point bottom, fz_point top) {
+                    return fz_make_point(bottom.x + (top.x - bottom.x) / 7.f,
+                                         bottom.y + (top.y - bottom.y) / 7.f);
+                };
+                const auto a = baseline(q.ll, q.ul), b = baseline(q.lr, q.ur);
+                MU(fz_append_printf(ctx, data, "%g w %g %g m %g %g l S\n", width, a.x, a.y, b.x, b.y));
+            }
+        };
+        if (qGray(color.rgb()) > 200) draw(true);
+        draw(false);
+        MU(pdf_set_annot_appearance(ctx, annot, "N", nullptr, fz_identity, box, nullptr, data));
+    }
+
     void writeOne(pdf_page *page, const PageBox &box, const AnnotationRecord &a, pdf_annot *existing)
     {
         const bool note = a.type == QStringLiteral("note");
@@ -589,11 +624,7 @@ struct PdfWorkspace::Impl {
         MU(pdf_set_annot_modification_date(ctx, annot, now));
         const int flags = MU(pdf_annot_flags(ctx, annot)) | PDF_ANNOT_IS_PRINT;
         MU(pdf_set_annot_flags(ctx, annot, flags));
-        const QColor c = a.color == QStringLiteral("pink") ? QColor(249, 119, 156)
-                       : a.color == QStringLiteral("green") ? QColor(99, 194, 139)
-                       : a.color == QStringLiteral("blue") ? QColor(87, 155, 238)
-                       : a.color == QStringLiteral("red") ? QColor(200, 57, 57)
-                       : a.color == QStringLiteral("black") ? QColor(35, 38, 42) : QColor(255, 213, 67);
+        const QColor c = AnnotationColors::pdf(a.color);
         const float color[] = {float(c.redF()), float(c.greenF()), float(c.blueF())};
         MU(pdf_set_annot_color(ctx, annot, 3, color));
         if (type == PDF_ANNOT_INK) {
@@ -617,8 +648,16 @@ struct PdfWorkspace::Impl {
             MU(pdf_set_annot_rect(ctx, annot, rect));
         } else {
             std::vector<fz_quad> quads;
-            for (auto line : a.rects) {
-                const auto r = box.rect(line);
+            const auto lines = type == PDF_ANNOT_UNDERLINE ? annotationLines(a.rects, QSizeF(box.w, box.h)) : a.rects;
+            for (auto line : lines) {
+                auto r = box.rect(line);
+                if (type == PDF_ANNOT_UNDERLINE) {
+                    // PDF text selection boxes are tight around the glyphs.
+                    // MuPDF paints an underline 1/7 of the quad height above
+                    // its lower edge. Reserve a descent so it clears the text.
+                    const auto h = r.y1 - r.y0;
+                    r.y1 = qMin(box.y + box.h, r.y1 + h / 6.0f + qBound(1.22f, h * .09f, 1.9f));
+                }
                 quads.push_back(fz_make_quad(r.x0, r.y0, r.x1, r.y0, r.x0, r.y1, r.x1, r.y1));
             }
             if (quads.empty()) throw uiTr("缺少文字位置，未写入 PDF");
@@ -626,6 +665,7 @@ struct PdfWorkspace::Impl {
             if (type == PDF_ANNOT_HIGHLIGHT) MU(pdf_set_annot_opacity(ctx, annot, 0.65f));
         }
         MU(pdf_update_annot(ctx, annot));
+        if (type == PDF_ANNOT_UNDERLINE) underlineAppearance(annot, obj, c);
     }
 
     void write(const QString &out, const QList<AnnotationRecord> &records, const QSet<int> &previousPages)
@@ -734,6 +774,76 @@ QVariantMap PdfWorkspace::properties() const
     info.insert(QStringLiteral("changed"), d->dirty);
     return info;
 }
+WordLayer PdfWorkspace::selectionLayer(int page) const
+{
+    if (!d || page < 0 || page >= d->pages || !d->info.value(QStringLiteral("canCopy")).toBool()) return {};
+    auto *ctx = d->ctx;
+    try {
+        auto *p = MU(pdf_load_page(ctx, d->doc, page));
+        const auto drop = qScopeGuard([&] { fz_drop_page(ctx, reinterpret_cast<fz_page *>(p)); });
+        const auto bounds = d->bounds(p);
+        const PageBox box(bounds);
+        auto *text = MU(fz_new_stext_page(ctx, bounds));
+        const auto freeText = qScopeGuard([&] { fz_drop_stext_page(ctx, text); });
+        fz_stext_options opts{};
+        auto *dev = MU(fz_new_stext_device(ctx, text, &opts));
+        const auto close = qScopeGuard([&] { fz_drop_device(ctx, dev); });
+        const fz_matrix identity{1, 0, 0, 1, 0, 0};
+        // Exclude annotation appearances and form values from the reading order.
+        MU(pdf_run_page_contents(ctx, p, dev, identity, nullptr));
+        MU(fz_close_device(ctx, dev));
+        WordLayer layer;
+        fz_font *font = nullptr;
+        bool glyphless = false;
+        for (auto *block = text->first_block; block; block = block->next) {
+            if (block->type != FZ_STEXT_BLOCK_TEXT) continue;
+            for (auto *line = block->u.t.first_line; line; line = line->next) {
+                if (!layer.text.isEmpty()) layer.text += QLatin1Char('\n');
+                const bool vertical = std::abs(line->dir.y) > std::abs(line->dir.x);
+                int word = int(layer.spans.size());
+                for (auto *ch = line->first_char; ch; ch = ch->next) {
+                    if (layer.text.size() >= 100000) return {};
+                    if (ch->c <= 0 || ch->c > 0x10ffff || (ch->c >= 0xd800 && ch->c <= 0xdfff)) continue;
+                    const auto rect = box.relative(fz_rect_from_quad(ch->quad));
+                    if (rect.isEmpty()) continue;
+                    if (ch->font != font) {
+                        font = ch->font;
+                        glyphless = font && stringOf(MU(fz_font_name(ctx, font))).contains(
+                            QStringLiteral("GlyphLessFont"), Qt::CaseInsensitive);
+                        word = int(layer.spans.size());
+                    }
+                    const auto first = int(layer.text.size());
+                    layer.text += QChar::fromUcs4(char32_t(ch->c));
+                    if (QChar::isSpace(char32_t(ch->c))) {
+                        // Some OCR writers stretch "word " across the ink of
+                        // "word". The real gap follows the synthetic space.
+                        // Share that last advance over the word, never beyond
+                        // the next glyph, and keep the space for copying only.
+                        const int count = int(layer.spans.size()) - word;
+                        if (glyphless && line->dir.x > .98f && count > 0) {
+                            const auto left = layer.spans.at(word).box.left();
+                            auto right = rect.right();
+                            if (ch->next) right = qMin(right, box.relative(fz_rect_from_quad(ch->next->quad)).left());
+                            if (right > layer.spans.last().box.right()) {
+                                const auto step = (right-left)/count;
+                                for (int k=0; k<count; ++k) {
+                                    auto &r = layer.spans[word+k].box;
+                                    r.setX(left + k*step);
+                                    r.setWidth(step);
+                                }
+                            }
+                        }
+                        word = int(layer.spans.size());
+                        continue;
+                    }
+                    layer.spans.append({first, int(layer.text.size()), rect, vertical});
+                }
+            }
+        }
+        return layer;
+    } catch (const QString &) { return {}; }
+}
+
 QVariantList PdfWorkspace::objects(int page) const
 {
     QVariantList list;
@@ -764,11 +874,21 @@ QVariantList PdfWorkspace::objects(int page) const
                     auto *w = d->get(obj, "Width"), *h = d->get(obj, "Height");
                     detail.append(QStringLiteral("%1 × %2 px").arg(MU(pdf_to_int(ctx, w))).arg(MU(pdf_to_int(ctx, h))));
                 }
-                list.append(QVariantMap{{QStringLiteral("label"), label}, {QStringLiteral("detail"), detail.join(QStringLiteral(" · "))}});
+                // Structured descriptors let the comparison service ignore
+                // regenerated object numbers and localized labels.
+                QVariantMap row{{QStringLiteral("label"), label}, {QStringLiteral("detail"), detail.join(QStringLiteral(" · "))},
+                                {QStringLiteral("resource"), QString::fromLatin1(key)},
+                                {QStringLiteral("subtype"), subtype}, {QStringLiteral("font"), font}};
+                if (subtype == u"Image") {
+                    row.insert(QStringLiteral("width"), MU(pdf_to_int(ctx, d->get(obj, "Width"))));
+                    row.insert(QStringLiteral("height"), MU(pdf_to_int(ctx, d->get(obj, "Height"))));
+                }
+                list.append(row);
             }
         }
     } catch (const QString &e) {
-        list.append(QVariantMap{{QStringLiteral("label"), uiTr("部分对象无法读取")}, {QStringLiteral("detail"), e}});
+        list.append(QVariantMap{{QStringLiteral("label"), uiTr("部分对象无法读取")}, {QStringLiteral("detail"), e},
+                                {QStringLiteral("incomplete"), true}});
     }
     return list;
 }
@@ -958,6 +1078,7 @@ bool PdfWorkspace::sourceUnchanged() const { return false; }
 bool PdfWorkspace::scan(int) { return true; }
 QVariantMap PdfWorkspace::properties() const { return {}; }
 QVariantList PdfWorkspace::objects(int) const { return {}; }
+WordLayer PdfWorkspace::selectionLayer(int) const { return {}; }
 QVariantList PdfWorkspace::annotations() const { return {}; }
 QVariantList PdfWorkspace::associatedObjects() const { return {}; }
 QVariantMap PdfWorkspace::interactiveItem(int, const QPointF &) const { return {}; }
